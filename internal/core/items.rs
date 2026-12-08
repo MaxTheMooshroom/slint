@@ -995,6 +995,9 @@ declare_item_vtable! {
 /// The Layer Item is not meant to be used directly by the .slint code, instead, the `layer: xxx` property should be used
 pub struct Layer {
     pub cache_rendering_hint: Property<bool>,
+    /// Asks for the children to be shown on a display plane of their own,
+    /// where the platform has one free. Otherwise they're cached as with `cache_rendering_hint`.
+    pub plane_hint: Property<bool>,
     /// See [`Opacity::wraps_backdrop_blur`].
     pub wraps_backdrop_blur: Property<bool>,
     pub cached_rendering_data: CachedRenderingData,
@@ -1082,6 +1085,13 @@ impl Item for Layer {
 
     fn clips_children(self: core::pin::Pin<&Self>) -> bool {
         false
+    }
+}
+
+impl Layer {
+    /// Whether renderers cache the children's rendering, for either hint.
+    pub fn caches_rendering(self: Pin<&Self>) -> bool {
+        self.cache_rendering_hint() || self.plane_hint()
     }
 }
 

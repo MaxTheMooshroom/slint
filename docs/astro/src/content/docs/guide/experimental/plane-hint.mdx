@@ -1,0 +1,38 @@
+---
+title: Display Planes
+description: Experimental plane-hint property to show an element on a display plane of its own.
+---
+
+To animate an element without re-rendering it, set its `plane-hint` to `true`.
+Slint then renders the element and all its children into a buffer of their own.
+The display controller shows that buffer on a plane above the rest of your window,
+and blends it in when the screen refreshes.
+When the element moves, only the plane moves.
+
+:::note
+`plane-hint` is experimental and subject to change.
+To use it, enable the `plane-hint` [experimental feature](../overview/).
+:::
+
+To give an element a plane only while it moves, bind `plane-hint` to the animation:
+
+```slint
+door := Rectangle {
+    x: root.open-progress * root.width;
+    plane-hint: root.animating;
+    background: #333;
+}
+```
+
+Each time the hint changes, Slint renders the element and the area beneath it once.
+
+Currently, only the [LinuxKMS backend](../../backends-and-renderers/backend_linuxkms/) shows elements on planes.
+It requires the Skia renderer on Vulkan and a display driver that supports atomic modesetting.
+On other platforms, or when no plane is free, Slint renders the element as if it had `cache-rendering-hint: true`.
+Slint also renders the element into the window when any of these apply:
+
+- An ancestor rotates, scales, or clips it.
+- It or an ancestor has an opacity below `1`.
+- It's inside another element with `cache-rendering-hint` or `plane-hint`.
+- It has a `backdrop-blur`, which needs the window's content beneath it.
+- Another element drawn after it overlaps it, unless that element is on a plane above it too.

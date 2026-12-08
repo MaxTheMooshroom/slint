@@ -1161,7 +1161,7 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
         _size: LogicalSize,
     ) -> RenderingResult {
         // A cached layer would hide the backdrop from the blur, see `visit_opacity`.
-        if layer_item.cache_rendering_hint() && !layer_item.wraps_backdrop_blur() {
+        if layer_item.caches_rendering() && !layer_item.wraps_backdrop_blur() {
             self.render_and_blend_layer(self_rc)
         } else {
             self.layer_cache.release(self_rc);

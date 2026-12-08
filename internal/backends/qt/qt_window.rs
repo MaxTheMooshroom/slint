@@ -1176,7 +1176,7 @@ impl ItemRenderer for QtItemRenderer<'_> {
         self_rc: &ItemRc,
         _size: LogicalSize,
     ) -> RenderingResult {
-        if layer_item.cache_rendering_hint() {
+        if layer_item.caches_rendering() {
             self.render_and_blend_layer(1.0, self_rc)
         } else {
             RenderingResult::ContinueRenderingChildren

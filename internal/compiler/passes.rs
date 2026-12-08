@@ -240,7 +240,7 @@ pub async fn run_passes(
         );
         lower_property_to_element::lower_property_to_element(
             component,
-            core::iter::once("cache-rendering-hint"),
+            ["cache-rendering-hint", "plane-hint"].into_iter(),
             core::iter::empty(),
             None,
             &SmolStr::new_static("Layer"),
