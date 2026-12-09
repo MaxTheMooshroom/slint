@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
 use std::path::PathBuf;
-use std::rc::Weak;
 use std::time::Duration;
 
 use corelib::DataTransfer;
@@ -17,12 +16,9 @@ use i_slint_core as corelib;
 
 use crate::winitwindowadapter::WinitWindowAdapter;
 
-const POLL_INTERVAL: Duration = Duration::from_millis(16);
-
 #[derive(Default)]
 pub(crate) struct FileDrag {
     paths: Vec<PathBuf>,
-    dropped: bool,
     poll_timer: Timer,
 }
 
@@ -31,13 +27,10 @@ impl WinitWindowAdapter {
         {
             let mut drag = self.file_drag.borrow_mut();
             let drag = drag.get_or_insert_with(Default::default);
-            if drag.dropped {
-                *drag = FileDrag::default();
-            }
             drag.paths.push(path.to_path_buf());
             if !drag.poll_timer.running() {
-                let weak: Weak<Self> = self.self_weak.clone();
-                drag.poll_timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
+                let weak = self.self_weak.clone();
+                drag.poll_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
                     if let Some(adapter) = weak.upgrade() {
                         adapter.dispatch_file_drag(false);
                     }
@@ -53,20 +46,9 @@ impl WinitWindowAdapter {
         }
     }
 
-    pub(crate) fn file_dropped(&self, path: &std::path::Path) {
-        {
-            let mut drag = self.file_drag.borrow_mut();
-            let drag = drag.get_or_insert_with(Default::default);
-            if drag.dropped {
-                return;
-            }
-            drag.dropped = true;
-            drag.poll_timer.stop();
-            if !drag.paths.iter().any(|p| p == path) {
-                drag.paths.push(path.to_path_buf());
-            }
-        }
+    pub(crate) fn file_dropped(&self) {
         self.dispatch_file_drag(true);
+        self.file_drag.borrow_mut().take();
     }
 
     fn dispatch_file_drag(&self, is_drop: bool) {
@@ -76,7 +58,6 @@ impl WinitWindowAdapter {
         let Some(position) = self.drag_cursor_position() else {
             return;
         };
-        self.cursor_pos.set(position);
 
         let mut data = DataTransfer::default();
         data.set_file_paths(paths);
@@ -100,11 +81,9 @@ impl WinitWindowAdapter {
         let ns_view = crate::macos::ns_view(&winit_window)?;
         let location = ns_view.window()?.mouseLocationOutsideOfEventStream();
         let location = ns_view.convertPoint_fromView(location, None);
-        let y =
-            if ns_view.isFlipped() { location.y } else { ns_view.frame().size.height - location.y };
         Some(
             self.to_logical(
-                winit::dpi::LogicalPosition::new(location.x, y)
+                winit::dpi::LogicalPosition::new(location.x, location.y)
                     .to_physical(winit_window.scale_factor()),
             ),
         )
@@ -130,12 +109,6 @@ impl WinitWindowAdapter {
         Some(self.to_logical(winit::dpi::PhysicalPosition::new(point.x as f64, point.y as f64)))
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    fn drag_cursor_position(&self) -> Option<LogicalPoint> {
-        Some(self.cursor_pos.get())
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn to_logical(&self, position: winit::dpi::PhysicalPosition<f64>) -> LogicalPoint {
         let position =
             position.to_logical::<f32>(WindowInner::from_pub(self.window()).scale_factor() as f64);

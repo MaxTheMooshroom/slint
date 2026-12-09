@@ -575,7 +575,8 @@ pub struct WinitWindowAdapter {
     custom_cursor_source: Cell<Option<CustomCursorSource>>,
 
     /// Last seen cursor position.
-    pub(crate) cursor_pos: Cell<LogicalPoint>,
+    cursor_pos: Cell<LogicalPoint>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) file_drag: RefCell<Option<crate::file_drag::FileDrag>>,
     /// Whether a *mouse* button is currently pressed. Touch input is handled
     /// separately via `process_touch_input` and does not affect this flag.
@@ -634,6 +635,7 @@ impl WinitWindowAdapter {
             window_icon: Default::default(),
             custom_cursor_source: Cell::new(None),
             cursor_pos: Default::default(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             file_drag: Default::default(),
             pressed: Default::default(),
             current_resize_direction: Default::default(),
@@ -1846,9 +1848,12 @@ impl WinitWindowAdapter {
                 });
             }
 
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             WinitWindowEvent::HoveredFile(path) => self.file_hovered(path),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             WinitWindowEvent::HoveredFileCancelled => self.file_hover_cancelled(),
-            WinitWindowEvent::DroppedFile(path) => self.file_dropped(path),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            WinitWindowEvent::DroppedFile(_) => self.file_dropped(),
             WinitWindowEvent::AxisMotion { .. } => {
                 // Ignored, but happens often and is also ignored for the purpose of bundling CursorMoved.
             }
