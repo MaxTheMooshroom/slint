@@ -7,7 +7,7 @@
 use i_slint_core::item_tree::ItemWeak;
 use i_slint_core::lengths::{LogicalVector, ScaleFactor};
 use i_slint_core::partial_renderer::{ChildrenChanges, DirtyRegion};
-use i_slint_core::planes::{PlaneCandidate, choose_for_planes, remove_covered};
+use i_slint_core::planes::{PlaneCandidate, PlaneChooser, remove_covered};
 use i_slint_core::platform::PlatformError;
 #[cfg(feature = "renderer-femtovg-wgpu")]
 use i_slint_renderer_femtovg::{FemtoVGWGPULayerPainter, FemtoVGWGPUPlanes};
@@ -226,6 +226,7 @@ pub struct Planes<T> {
     painted: Vec<(usize, usize)>,
     /// Whether allocating a plane's buffers failed, which is reported once.
     allocation_failed: bool,
+    chooser: PlaneChooser,
 }
 
 impl<T> Planes<T> {
@@ -236,6 +237,7 @@ impl<T> Planes<T> {
             overlays: Vec::new(),
             painted: Vec::new(),
             allocation_failed: false,
+            chooser: PlaneChooser::default(),
         }
     }
 
@@ -391,9 +393,10 @@ impl<T> FramePlanes<'_, T> {
         // A faded candidate on a plane that can't fade fails the test commit below,
         // with the candidates after it.
         let fades = overlay_planes.iter().any(|plane| plane.has_alpha);
-        let chosen = choose_for_planes(candidates, overlay_planes.len(), |candidate| {
-            fades || candidate.opacity >= 1.
-        });
+        let chosen = self
+            .planes
+            .chooser
+            .choose(candidates, overlay_planes.len(), |candidate| fades || candidate.opacity >= 1.);
         let mut allocated = Vec::with_capacity(chosen.len());
         for candidate in chosen {
             let placement = placement(&candidates[candidate]);

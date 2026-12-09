@@ -2019,18 +2019,19 @@ impl Element {
         diag: &mut BuildDiagnostics,
         tr: &TypeRegister,
     ) {
-        const PLANE_HINT: &str = "plane-hint";
+        const RESERVED: [&str; 2] = ["plane-hint", "animates-position"];
         let name_tokens = node
             .Binding()
             .filter_map(|b| b.child_token(SyntaxKind::Identifier))
             .chain(node.TwoWayBinding().filter_map(|b| b.child_token(SyntaxKind::Identifier)));
         for name_token in name_tokens {
-            if parser::normalize_identifier(name_token.text()) == PLANE_HINT {
+            let name = parser::normalize_identifier(name_token.text());
+            if let Some(name) = RESERVED.into_iter().find(|reserved| *reserved == name) {
                 reject_experimental_feature(
                     diag,
                     tr,
                     ExperimentalFeature::PlaneHint,
-                    PLANE_HINT,
+                    name,
                     &name_token,
                 );
             }

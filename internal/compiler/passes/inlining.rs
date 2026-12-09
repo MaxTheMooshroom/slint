@@ -1022,6 +1022,7 @@ fn component_requires_inlining(component: &Rc<Component>) -> bool {
             || prop == "opacity"
             || prop == "cache-rendering-hint"
             || prop == "plane-hint"
+            || prop == "animates-position"
             || prop == "visible"
         {
             return true;

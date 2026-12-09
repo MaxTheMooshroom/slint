@@ -1,14 +1,15 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
-//! The layers with `plane-hint` or `cache-rendering-hint` that display planes can show.
+//! The layers that display planes can show: those with `plane-hint`, `cache-rendering-hint`,
+//! or `animates-position`.
 //!
 //! A display plane shows its buffer above the window's own,
 //! so whatever paints after a layer and overlaps it must be on a plane above it too.
 
 use crate::item_rendering::RenderBorderRectangle;
 use crate::item_tree::{
-    ItemRc, ItemTreeRc, ItemTreeWeak, ItemVisitor, ItemVisitorVTable, VisitChildrenResult,
+    ItemRc, ItemTreeRc, ItemTreeWeak, ItemVisitor, ItemVisitorVTable, ItemWeak, VisitChildrenResult,
 };
 use crate::items::{
     BasicBorderRectangle, BorderRectangle, Clip, ItemRef, Layer, Opacity, Rectangle, Transform,
@@ -19,7 +20,7 @@ use alloc::vec::Vec;
 use core::pin::Pin;
 use vtable::VRc;
 
-/// A layer with `plane-hint` or `cache-rendering-hint` that a display plane can show.
+/// A layer that a display plane can show.
 #[derive(Debug, Clone)]
 pub struct PlaneCandidate {
     /// The [`Layer`] item, whose children the plane shows.
@@ -30,16 +31,18 @@ pub struct PlaneCandidate {
     pub origin: LogicalPoint,
     /// The `opacity` of the element with the hint, which the plane applies to the whole layer.
     pub opacity: f32,
-    /// Whether the layer asks for a plane with `plane-hint`,
-    /// rather than only caching its rendering with `cache-rendering-hint`.
+    /// Whether the layer asks for a plane with `plane-hint`.
     pub plane_hint: bool,
+    /// Whether the layer caches its rendering with `cache-rendering-hint`.
+    pub cache_rendering_hint: bool,
+    /// Whether the compiler marked the layer's position as one that can animate.
+    pub animates_position: bool,
     /// The later candidates that overlap this one, by index.
     /// This one can only be on a plane if they're on planes above it too.
     pub covered_by: Vec<usize>,
 }
 
-/// Returns the layers with `plane-hint` or `cache-rendering-hint` in `item_trees`
-/// that display planes can show, in paint order.
+/// Returns the layers in `item_trees` that display planes can show, in paint order.
 ///
 /// `item_trees` holds the window's item trees with their origins, in paint order,
 /// as [`WindowInner::draw_contents`] passes them.
@@ -76,22 +79,64 @@ pub fn plane_candidates(
     choose(hinted)
 }
 
-/// Returns the indices of up to `count` of the `candidates` for which `fits` holds, in ascending order.
-/// Candidates with `plane-hint` come before those with only `cache-rendering-hint`,
-/// and none of the returned ones is covered by one that isn't returned.
-pub fn choose_for_planes(
-    candidates: &[PlaneCandidate],
-    count: usize,
-    fits: impl Fn(&PlaneCandidate) -> bool,
-) -> Vec<usize> {
-    let fitting = (0..candidates.len()).filter(|index| fits(&candidates[*index]));
-    let (mut chosen, cached): (Vec<_>, Vec<_>) =
-        fitting.partition(|index| candidates[*index].plane_hint);
-    chosen.extend(cached);
-    chosen.truncate(count);
-    chosen.sort_unstable();
-    remove_covered(candidates, &mut chosen);
-    chosen
+/// How many frames after it last moved a layer with only `animates-position` counts as moving.
+const MOVING_FRAMES: u32 = 2;
+
+/// Picks the candidates that display planes show, frame by frame.
+///
+/// A layer with only `animates-position` goes on a plane while it moves,
+/// so the chooser remembers where those layers were in the previous frame.
+#[derive(Default)]
+pub struct PlaneChooser {
+    /// The layers with `animates-position` in the previous frame,
+    /// with their origin and the number of frames since they last moved.
+    animated: Vec<(ItemWeak, LogicalPoint, u32)>,
+}
+
+impl PlaneChooser {
+    /// Returns the indices of up to `count` of this frame's `candidates` for which `fits` holds,
+    /// in ascending order.
+    /// Candidates with `plane-hint` and moving ones come first,
+    /// then those with `cache-rendering-hint`.
+    /// None of the returned candidates is covered by one that isn't returned.
+    pub fn choose(
+        &mut self,
+        candidates: &[PlaneCandidate],
+        count: usize,
+        fits: impl Fn(&PlaneCandidate) -> bool,
+    ) -> Vec<usize> {
+        let previous = core::mem::take(&mut self.animated);
+        let mut chosen = Vec::new();
+        let mut cached = Vec::new();
+        for (index, candidate) in candidates.iter().enumerate() {
+            let mut moving = false;
+            if candidate.animates_position {
+                let layer = candidate.layer.downgrade();
+                let still = match previous.iter().find(|(previous, ..)| *previous == layer) {
+                    Some((_, origin, still)) if *origin == candidate.origin => {
+                        still.saturating_add(1)
+                    }
+                    Some(_) => 0,
+                    None => MOVING_FRAMES,
+                };
+                moving = still < MOVING_FRAMES;
+                self.animated.push((layer, candidate.origin, still));
+            }
+            if !fits(candidate) {
+                continue;
+            }
+            if candidate.plane_hint || moving {
+                chosen.push(index);
+            } else if candidate.cache_rendering_hint {
+                cached.push(index);
+            }
+        }
+        chosen.extend(cached);
+        chosen.truncate(count);
+        chosen.sort_unstable();
+        remove_covered(candidates, &mut chosen);
+        chosen
+    }
 }
 
 /// Removes the candidates from `chosen` that an unchosen candidate covers.
@@ -118,6 +163,8 @@ struct Hinted {
     origin: LogicalPoint,
     opacity: f32,
     plane_hint: bool,
+    cache_rendering_hint: bool,
+    animates_position: bool,
     /// Whether something that isn't a candidate paints over it.
     covered: bool,
 }
@@ -182,7 +229,7 @@ fn visit(
         .then(&scope.transform);
 
     if let Some(layer) = ItemRef::downcast_pin::<Layer>(item)
-        && layer.caches_rendering()
+        && is_hinted(layer)
     {
         let children_rect =
             crate::item_rendering::item_children_bounding_rect(item_rc, window_adapter);
@@ -200,10 +247,12 @@ fn visit(
                 origin,
                 opacity: scope.layer_opacity,
                 plane_hint: layer.plane_hint(),
+                cache_rendering_hint: layer.cache_rendering_hint(),
+                animates_position: layer.animates_position(),
                 covered: false,
             });
         } else if let Some(rect) = rect.intersection(&scope.clip) {
-            // Its children render with the window, as a cached layer.
+            // Its children render with the window.
             paint(hinted, rect);
         }
         return;
@@ -281,8 +330,12 @@ fn paints_itself(item: Pin<ItemRef>) -> bool {
 fn wraps_hinted_layer(item_rc: &ItemRc) -> bool {
     item_rc.first_child().is_some_and(|child| {
         child.next_sibling().is_none()
-            && child.downcast::<Layer>().is_some_and(|layer| layer.as_pin_ref().caches_rendering())
+            && child.downcast::<Layer>().is_some_and(|layer| is_hinted(layer.as_pin_ref()))
     })
+}
+
+fn is_hinted(layer: Pin<&Layer>) -> bool {
+    layer.caches_rendering() || layer.animates_position()
 }
 
 fn is_translation(transform: &ItemTransform) -> bool {
@@ -315,6 +368,8 @@ fn choose(mut hinted: Vec<Hinted>) -> Vec<PlaneCandidate> {
             origin: layer.origin,
             opacity: layer.opacity,
             plane_hint: layer.plane_hint,
+            cache_rendering_hint: layer.cache_rendering_hint,
+            animates_position: layer.animates_position,
         })
         .collect()
 }

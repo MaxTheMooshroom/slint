@@ -1,7 +1,7 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
-//! `plane-hint` is an experimental feature.
+//! `plane-hint` and `animates-position` are part of an experimental feature.
 //! The syntax tests can't verify the gate because they always enable experimental features.
 
 use i_slint_compiler::diagnostics::{BuildDiagnostics, DiagnosticLevel};
@@ -31,13 +31,15 @@ export component TestCase inherits Window {
     in property <bool> moving;
     Rectangle { plane-hint: true; }
     Rectangle { plane-hint <=> root.moving; }
+    Rectangle { animates-position: true; }
 }
 "#;
 
 #[test]
 fn plane_hint_is_rejected_without_the_feature() {
     let error = "'plane-hint' is experimental. Add 'plane-hint' to the SLINT_ENABLE_EXPERIMENTAL_FEATURES environment variable or to 'experimental-features' in the project file";
-    assert_eq!(errors(HINTED, Default::default()), [error, error]);
+    let animates_position = "'animates-position' is experimental. Add 'plane-hint' to the SLINT_ENABLE_EXPERIMENTAL_FEATURES environment variable or to 'experimental-features' in the project file";
+    assert_eq!(errors(HINTED, Default::default()), [error, error, animates_position]);
 }
 
 #[test]

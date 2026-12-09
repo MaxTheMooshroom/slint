@@ -21,7 +21,7 @@ use i_slint_core::lengths::{
     ScaleFactor,
 };
 use i_slint_core::partial_renderer::PartialRenderingState;
-use i_slint_core::planes::{PlaneCandidate, choose_for_planes, plane_candidates, remove_covered};
+use i_slint_core::planes::{PlaneCandidate, PlaneChooser, plane_candidates, remove_covered};
 use i_slint_core::window::WindowInner;
 use slint_interpreter::{Compiler, ComponentHandle, ComponentInstance, Value};
 
@@ -356,12 +356,54 @@ fn layers_with_plane_hint_get_planes_first() {
             ((0., 200., 50., 50.), vec![])
         ]
     );
-    let all = |_: &PlaneCandidate| true;
-    assert_eq!(choose_for_planes(&candidates, 1, all), [1]);
-    assert_eq!(choose_for_planes(&candidates, 3, all), [1, 2]);
-    assert_eq!(choose_for_planes(&candidates, 4, all), [0, 1, 2, 3]);
-    let opaque = |candidate: &PlaneCandidate| candidate.opacity >= 1.;
-    assert_eq!(choose_for_planes(&candidates, 4, opaque), [1, 2]);
+    let choose = |count, fits: fn(&PlaneCandidate) -> bool| {
+        PlaneChooser::default().choose(&candidates, count, fits)
+    };
+    assert_eq!(choose(1, |_| true), [1]);
+    assert_eq!(choose(3, |_| true), [1, 2]);
+    assert_eq!(choose(4, |_| true), [0, 1, 2, 3]);
+    assert_eq!(choose(4, |candidate| candidate.opacity >= 1.), [1, 2]);
+}
+
+#[test]
+fn layers_whose_position_animates_get_planes_while_they_move() {
+    let instance = compile(
+        r#"
+        export component TestCase inherits Window {
+            in-out property <float> progress;
+            animate progress { duration: 1s; }
+            Rectangle { x: root.progress * 100px; y: 0; width: 50px; height: 50px; background: red; }
+            Rectangle {
+                x: 200px;
+                y: 100px;
+                width: 50px;
+                height: 50px;
+                background: blue;
+                animate x { duration: 1s; }
+            }
+            Rectangle { x: 300px; y: 0; width: 50px; height: 50px; background: green; }
+        }
+        "#,
+    );
+    let candidates = || candidates(&instance);
+    assert_eq!(
+        summary(&candidates()),
+        [((0., 0., 50., 50.), vec![]), ((200., 100., 50., 50.), vec![])]
+    );
+    assert!(candidates().iter().all(|candidate| candidate.animates_position));
+
+    let mut chooser = PlaneChooser::default();
+    let mut frame = || chooser.choose(&candidates(), 4, |_| true);
+    assert_eq!(frame(), [] as [usize; 0]);
+    instance.set_property("progress", Value::Number(1.)).unwrap();
+    i_slint_backend_testing::mock_elapsed_time(500);
+    assert_eq!(frame(), [0]);
+    // A frame in which it doesn't move, such as one that something else asked for.
+    assert_eq!(frame(), [0]);
+    i_slint_backend_testing::mock_elapsed_time(600);
+    assert_eq!(frame(), [0]);
+    assert_eq!(frame(), [0]);
+    assert_eq!(frame(), [] as [usize; 0]);
 }
 
 #[test]
@@ -375,6 +417,8 @@ fn removing_a_candidate_removes_the_ones_it_covers() {
         origin: LogicalPoint::new(x, 0.),
         opacity: 1.,
         plane_hint: true,
+        cache_rendering_hint: false,
+        animates_position: false,
         covered_by,
     };
     // 0 is covered by 1, which is covered by 2. 3 overlaps none of them.

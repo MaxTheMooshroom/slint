@@ -998,6 +998,9 @@ pub struct Layer {
     /// Asks for the children to be shown on a display plane of their own,
     /// where the platform has one free. Otherwise they're cached as with `cache_rendering_hint`.
     pub plane_hint: Property<bool>,
+    /// Set by the compiler on elements whose position can animate.
+    /// A display plane can show the children while they move, see [`crate::planes`].
+    pub animates_position: Property<bool>,
     /// See [`Opacity::wraps_backdrop_blur`].
     pub wraps_backdrop_blur: Property<bool>,
     pub cached_rendering_data: CachedRenderingData,
