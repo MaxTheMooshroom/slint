@@ -468,6 +468,76 @@ fn which_elements_count_as_animating_their_position() {
 }
 
 #[test]
+fn layers_inside_a_layer_whose_position_animates_get_planes_while_it_rests() {
+    let instance = compile(
+        r#"
+        export component TestCase inherits Window {
+            in-out property <length> page-x;
+            Rectangle {
+                x: 10px;
+                y: 200px;
+                width: 50px;
+                height: 50px;
+                background: green;
+                cache-rendering-hint: true;
+            }
+            Rectangle {
+                x: root.page-x;
+                y: 0;
+                width: 280px;
+                height: 280px;
+                background: white;
+                animate x { duration: 1s; }
+                Rectangle {
+                    x: 10px;
+                    y: 10px;
+                    width: 50px;
+                    height: 50px;
+                    background: red;
+                    cache-rendering-hint: true;
+                }
+                Rectangle {
+                    x: 100px;
+                    y: 10px;
+                    width: 50px;
+                    height: 50px;
+                    background: red;
+                    cache-rendering-hint: true;
+                }
+                // Covers the second cached layer only.
+                Rectangle { x: 120px; y: 30px; width: 50px; height: 50px; background: blue; }
+            }
+        }
+        "#,
+    );
+    let candidates = || candidates(&instance);
+    // The page's own background doesn't cover the layers inside it,
+    // and the first layer counts as covered by the page only.
+    assert_eq!(
+        summary(&candidates()),
+        [
+            ((10., 200., 50., 50.), vec![1]),
+            ((0., 0., 280., 280.), vec![]),
+            ((10., 10., 50., 50.), vec![]),
+        ]
+    );
+    let parents: Vec<_> = candidates().iter().map(|candidate| candidate.parent).collect();
+    assert_eq!(parents, [None, None, Some(1)]);
+
+    let mut chooser = PlaneChooser::default();
+    let mut frame = || chooser.choose(&candidates(), 4, |_| true);
+    // The first layer would need the page above it.
+    assert_eq!(frame(), [2]);
+    instance.set_property("page-x", Value::Number(20.)).unwrap();
+    i_slint_backend_testing::mock_elapsed_time(500);
+    assert_eq!(frame(), [0, 1]);
+    i_slint_backend_testing::mock_elapsed_time(600);
+    assert_eq!(frame(), [0, 1]);
+    assert_eq!(frame(), [0, 1]);
+    assert_eq!(frame(), [2]);
+}
+
+#[test]
 fn removing_a_candidate_removes_the_ones_it_covers() {
     let rect = |x: f32| LogicalRect::new(LogicalPoint::new(x, 0.), LogicalSize::new(100., 100.));
     let instance = compile("export component TestCase inherits Window { }");
@@ -480,6 +550,7 @@ fn removing_a_candidate_removes_the_ones_it_covers() {
         plane_hint: true,
         cache_rendering_hint: false,
         animates_position: false,
+        parent: None,
         covered_by,
     };
     // 0 is covered by 1, which is covered by 2. 3 overlaps none of them.

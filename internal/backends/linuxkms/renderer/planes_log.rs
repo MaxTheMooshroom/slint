@@ -126,7 +126,7 @@ impl PlanesLog {
             let rect = candidate.rect;
             let _ = write!(
                 frame.candidates,
-                " {}{}{}{}{}{}({:.0},{:.0} {:.0}x{:.0})",
+                " {}{}{}{}{}{}({:.0},{:.0} {:.0}x{:.0}){}",
                 if candidate.plane_hint { "P" } else { "" },
                 if candidate.cache_rendering_hint { "C" } else { "" },
                 if candidate.animates_position { "A" } else { "" },
@@ -137,6 +137,7 @@ impl PlanesLog {
                 rect.origin.y,
                 rect.size.width,
                 rect.size.height,
+                candidate.parent.map(|parent| format!("<{parent}")).unwrap_or_default(),
             );
         }
         frame.shown = shown.iter().map(|(index, _)| candidates[*index].layer.downgrade()).collect();
