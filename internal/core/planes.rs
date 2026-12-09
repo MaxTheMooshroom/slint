@@ -43,6 +43,11 @@ pub struct PlaneCandidate {
     /// The candidate whose layer contains this one, by index.
     /// A plane shows either of them, not both.
     pub parent: Option<usize>,
+    /// Whether the window paints over the layer, other than with candidates.
+    pub covered: bool,
+    /// The bounding rectangle of what paints after the layer and outside it,
+    /// candidates included, in window coordinates.
+    pub painted_after: LogicalRect,
     /// The later candidates that overlap this one, by index, other than those inside a later one.
     /// This one can only be on a plane if they're on planes above it too.
     pub covered_by: Vec<usize>,
@@ -53,8 +58,8 @@ pub struct PlaneCandidate {
 /// `item_trees` holds the window's item trees with their origins, in paint order,
 /// as [`WindowInner::draw_contents`] passes them.
 /// A layer qualifies when only translations apply to it, no ancestor lowers its opacity,
-/// caches it, or clips it with rounded corners, and nothing paints over it afterwards,
-/// other than later candidates.
+/// caches it, or clips it with rounded corners.
+/// See [`PlaneCandidate::covered`] for whether the window paints over it afterwards.
 /// A layer with only `animates-position` can contain further candidates.
 /// An `opacity` on the element with the hint doesn't count, see [`PlaneCandidate::opacity`].
 /// A layer whose element blurs its backdrop doesn't qualify,
@@ -90,7 +95,7 @@ fn find_candidates(
     let window_rect = LogicalRect::from_size(crate::lengths::logical_size_from_api(
         window_adapter.size().to_logical(window.scale_factor()),
     ));
-    let mut hinted = Vec::new();
+    let mut scan = Scan::default();
     for (item_tree, origin) in item_trees {
         let Some(item_tree) = item_tree.upgrade() else { continue };
         let scope = Scope {
@@ -102,12 +107,12 @@ fn find_candidates(
             inner_clip: None,
             parent: None,
         };
-        visit_children(&item_tree, -1, scope, &window_adapter, &mut hinted);
+        visit_children(&item_tree, -1, scope, &window_adapter, &mut scan);
     }
     for rect in window.image_overlay_rects() {
-        paint(&mut hinted, None, rect);
+        scan.paint(None, rect);
     }
-    choose(hinted)
+    scan.into_candidates()
 }
 
 /// How many frames after it last moved a layer with only `animates-position` counts as moving.
@@ -125,8 +130,8 @@ pub struct PlaneChooser {
 }
 
 impl PlaneChooser {
-    /// Returns the indices of up to `count` of this frame's `candidates` for which `fits` holds,
-    /// in ascending order.
+    /// Returns the indices of up to `count` of this frame's `candidates`
+    /// that aren't covered and for which `fits` holds, in ascending order.
     /// Candidates with `plane-hint` and moving ones come first,
     /// then those with `cache-rendering-hint`, and outer ones before those they contain.
     /// None of the returned candidates contains another,
@@ -154,7 +159,7 @@ impl PlaneChooser {
                 moving = still < MOVING_FRAMES;
                 self.animated.push((layer, candidate.origin, still));
             }
-            if !fits(candidate) {
+            if candidate.covered || !fits(candidate) {
                 continue;
             }
             if candidate.plane_hint || moving {
@@ -218,7 +223,7 @@ pub fn remove_covered(candidates: &[PlaneCandidate], chosen: &mut Vec<usize>) {
     }
 }
 
-/// A layer with a hint that qualifies so far.
+/// A layer with a hint that qualifies.
 struct Hinted {
     layer: ItemRc,
     rect: LogicalRect,
@@ -234,6 +239,16 @@ struct Hinted {
     parent: Option<usize>,
     /// Whether something that isn't a candidate paints over it.
     covered: bool,
+    /// The index into [`Scan::painted`] after the layer's children.
+    end: usize,
+}
+
+/// The layers with a hint that qualify, and what paints, in paint order.
+#[derive(Default)]
+struct Scan {
+    hinted: Vec<Hinted>,
+    /// What paints, in window coordinates, and the hinted layers as they qualify.
+    painted: Vec<LogicalRect>,
 }
 
 /// What applies to the children of an item.
@@ -259,11 +274,11 @@ fn visit_children(
     index: isize,
     scope: Scope,
     window_adapter: &WindowAdapterRc,
-    hinted: &mut Vec<Hinted>,
+    scan: &mut Scan,
 ) {
     let mut visitor =
         |item_tree: &ItemTreeRc, index: u32, item: Pin<ItemRef>| -> VisitChildrenResult {
-            visit(&ItemRc::new(item_tree.clone(), index), item, scope, window_adapter, hinted);
+            visit(&ItemRc::new(item_tree.clone(), index), item, scope, window_adapter, scan);
             VisitChildrenResult::CONTINUE
         };
     vtable::new_vref!(let mut visitor : VRefMut<ItemVisitorVTable> for ItemVisitor = &mut visitor);
@@ -279,7 +294,7 @@ fn visit(
     item: Pin<ItemRef>,
     mut scope: Scope,
     window_adapter: &WindowAdapterRc,
-    hinted: &mut Vec<Hinted>,
+    scan: &mut Scan,
 ) {
     let geometry = item_rc.geometry();
 
@@ -287,7 +302,7 @@ fn visit(
         let bounding_rect = item_rc.bounding_rect(&geometry, window_adapter);
         let rect = scope.transform.outer_transformed_rect(&bounding_rect.cast()).cast();
         if let Some(rect) = rect.intersection(&scope.clip) {
-            paint(hinted, scope.parent, rect);
+            scan.paint(scope.parent, rect);
         }
     }
 
@@ -310,7 +325,8 @@ fn visit(
             scope.translation_only && scope.plain && uncut && !layer.wraps_backdrop_blur();
         if qualifies {
             let origin = children_transform.transform_point(Default::default()).cast();
-            hinted.push(Hinted {
+            scan.painted.push(visible);
+            scan.hinted.push(Hinted {
                 layer: item_rc.clone(),
                 rect,
                 clip: scope.clip,
@@ -322,17 +338,18 @@ fn visit(
                 animates_position: layer.animates_position(),
                 parent: scope.parent,
                 covered: false,
+                end: scan.painted.len(),
             });
         }
         if layer.caches_rendering() {
             if !qualifies {
                 // Its children render with the window.
-                paint(hinted, scope.parent, visible);
+                scan.paint(scope.parent, visible);
             }
             return;
         }
         if qualifies {
-            scope.parent = Some(hinted.len() - 1);
+            scope.parent = Some(scan.hinted.len() - 1);
         }
         // Without a plane, the layer's opacity applies to its children.
         if scope.layer_opacity < 1. {
@@ -372,17 +389,11 @@ fn visit(
         });
     }
 
+    let parent = scope.parent;
     scope.transform = children_transform;
-    visit_children(item_rc.item_tree(), item_rc.index() as isize, scope, window_adapter, hinted);
-}
-
-/// Something that isn't a candidate paints `rect`, in window coordinates,
-/// inside the hinted layer at index `parent`.
-/// That only covers the layers inside the same one, since a plane shows them all together.
-fn paint(hinted: &mut [Hinted], parent: Option<usize>, rect: LogicalRect) {
-    let inside = parent.map_or(0, |parent| parent + 1);
-    for layer in hinted[inside..].iter_mut().filter(|layer| layer.visible.intersects(&rect)) {
-        layer.covered = true;
+    visit_children(item_rc.item_tree(), item_rc.index() as isize, scope, window_adapter, scan);
+    if let Some(parent) = parent.filter(|parent| scan.hinted[*parent].layer == *item_rc) {
+        scan.hinted[parent].end = scan.painted.len();
     }
 }
 
@@ -428,54 +439,66 @@ fn is_translation(transform: &ItemTransform) -> bool {
     transform.m11 == 1. && transform.m12 == 0. && transform.m21 == 0. && transform.m22 == 1.
 }
 
-/// Turns the layers that qualify so far into candidates.
-/// A layer that doesn't qualify paints over the ones below it inside the same hinted layer.
-fn choose(mut hinted: Vec<Hinted>) -> Vec<PlaneCandidate> {
-    for above in (0..hinted.len()).rev() {
-        if !hinted[above].covered {
-            continue;
-        }
-        let rect = hinted[above].visible;
-        let inside = hinted[above].parent.map_or(0, |parent| parent + 1);
-        for below in
-            hinted[inside..above].iter_mut().filter(|below| below.visible.intersects(&rect))
+impl Scan {
+    /// Something that isn't a candidate paints `rect`, in window coordinates,
+    /// inside the hinted layer at index `parent`.
+    /// That only covers the layers inside the same one, since a plane shows them all together.
+    fn paint(&mut self, parent: Option<usize>, rect: LogicalRect) {
+        self.painted.push(rect);
+        let inside = parent.map_or(0, |parent| parent + 1);
+        for layer in
+            self.hinted[inside..].iter_mut().filter(|layer| layer.visible.intersects(&rect))
         {
-            below.covered = true;
+            layer.covered = true;
         }
     }
-    // The index of each qualified layer among the candidates.
-    let mut indices = Vec::with_capacity(hinted.len());
-    let mut count = 0;
-    for layer in &hinted {
-        indices.push((!layer.covered).then_some(count));
-        count += usize::from(!layer.covered);
+
+    /// A covered layer paints over the ones below it inside the same hinted layer,
+    /// unless it's on a plane, which a covered layer can't be on its own.
+    fn into_candidates(mut self) -> Vec<PlaneCandidate> {
+        let hinted = &mut self.hinted;
+        for above in (0..hinted.len()).rev() {
+            if !hinted[above].covered {
+                continue;
+            }
+            let rect = hinted[above].visible;
+            let inside = hinted[above].parent.map_or(0, |parent| parent + 1);
+            for below in
+                hinted[inside..above].iter_mut().filter(|below| below.visible.intersects(&rect))
+            {
+                below.covered = true;
+            }
+        }
+        // What paints from each index of `painted` on.
+        let mut painted_from = self.painted;
+        let mut after = LogicalRect::default();
+        for rect in painted_from.iter_mut().rev() {
+            after = after.union(rect);
+            *rect = after;
+        }
+        hinted
+            .iter()
+            .enumerate()
+            .map(|(index, layer)| PlaneCandidate {
+                covered_by: (index + 1..hinted.len())
+                    .filter(|above| {
+                        let above = &hinted[*above];
+                        above.parent.is_none_or(|parent| parent < index)
+                            && above.visible.intersects(&layer.visible)
+                    })
+                    .collect(),
+                layer: layer.layer.clone(),
+                rect: layer.rect,
+                clip: layer.clip,
+                origin: layer.origin,
+                opacity: layer.opacity,
+                plane_hint: layer.plane_hint,
+                cache_rendering_hint: layer.cache_rendering_hint,
+                animates_position: layer.animates_position,
+                parent: layer.parent,
+                covered: layer.covered,
+                painted_after: painted_from.get(layer.end).copied().unwrap_or_default(),
+            })
+            .collect()
     }
-    let parent = |layer: &Hinted| {
-        core::iter::successors(layer.parent, |parent| hinted[*parent].parent)
-            .find_map(|parent| indices[parent])
-    };
-    let qualified: Vec<_> =
-        hinted.iter().filter(|layer| !layer.covered).map(|layer| (layer, parent(layer))).collect();
-    qualified
-        .iter()
-        .enumerate()
-        .map(|(index, (layer, parent))| PlaneCandidate {
-            covered_by: (index + 1..qualified.len())
-                .filter(|above| {
-                    let (above_layer, above_parent) = qualified[*above];
-                    above_parent.is_none_or(|parent| parent < index)
-                        && above_layer.visible.intersects(&layer.visible)
-                })
-                .collect(),
-            layer: layer.layer.clone(),
-            rect: layer.rect,
-            clip: layer.clip,
-            origin: layer.origin,
-            opacity: layer.opacity,
-            plane_hint: layer.plane_hint,
-            cache_rendering_hint: layer.cache_rendering_hint,
-            animates_position: layer.animates_position,
-            parent: *parent,
-        })
-        .collect()
 }
