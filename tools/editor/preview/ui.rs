@@ -3224,7 +3224,7 @@ mod tests {
                 .unwrap();
         switch.invoke_accessible_default_action();
         assert_eq!(*commits.borrow(), [("read-only".to_string(), true)]);
-        assert_eq!(switch.accessible_checked(), Some(false));
+        assert_eq!(switch.accessible_checked(), Some(true));
     }
 
     #[test]
@@ -3340,7 +3340,7 @@ mod tests {
                 .unwrap();
         switch.invoke_accessible_default_action();
         assert_eq!(*commits.borrow(), [("primary".to_string(), true)]);
-        assert_eq!(switch.accessible_checked(), Some(false));
+        assert_eq!(switch.accessible_checked(), Some(true));
     }
 
     #[test]
@@ -3386,7 +3386,7 @@ mod tests {
     }
 
     #[test]
-    fn colorize_icon_switch_commits_code_binding() {
+    fn colorize_icon_switch_commits_typed_property() {
         i_slint_backend_testing::init_no_event_loop();
         let editor = super::EditorUi::new().unwrap();
         let api = editor.global::<super::Api>();
@@ -3409,12 +3409,13 @@ mod tests {
             }]))
             .into()
         });
-        let properties = editor.global::<super::Properties>();
-        properties.on_test_code_binding(|_, _, _, _, _| true);
+        let properties_api = editor.global::<super::Properties>();
+        properties_api.on_inspector_commit(|| true);
         let commits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let recorded = commits.clone();
-        properties.on_set_code_binding(move |_, _, _, name, value| {
-            recorded.borrow_mut().push((name.to_string(), value.to_string()));
+        properties_api.on_inspector_preview(move |name, value| {
+            assert_eq!(value.kind, super::PropertyEditKind::Boolean);
+            recorded.borrow_mut().push((name.to_string(), value.boolean));
             true
         });
         editor.show().unwrap();
@@ -3427,8 +3428,8 @@ mod tests {
         .find(|element| element.accessible_checked().is_some())
         .unwrap();
         switch.invoke_accessible_default_action();
-        assert_eq!(*commits.borrow(), [("colorize-icon".to_string(), "true".to_string())]);
-        assert_eq!(switch.accessible_checked(), Some(false));
+        assert_eq!(*commits.borrow(), [("colorize-icon".to_string(), true)]);
+        assert_eq!(switch.accessible_checked(), Some(true));
     }
 
     #[test]

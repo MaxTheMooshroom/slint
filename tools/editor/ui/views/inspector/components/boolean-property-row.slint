@@ -11,9 +11,6 @@ export component InspectorBooleanPropertyRow inherits InspectorPropertyRow {
     in property <string> property-name;
     private property <bool> value: Properties.editor-property-value-data(root.property-name).value-bool;
 
-    callback commit(bool);
-    commit(requested) => { InspectorContext.commit-boolean(root.property-name, requested); }
-
     if Properties.is-expression(root.property-name): InspectorExpressionField {
         accessible-name: root.label;
         property-name: root.property-name;
@@ -28,9 +25,9 @@ export component InspectorBooleanPropertyRow inherits InspectorPropertyRow {
         checked: root.value;
         toggled => {
             self.focus();
-            let requested = self.checked;
-            self.checked = root.value;
-            root.commit(requested);
+            if !InspectorContext.commit-boolean(root.property-name, self.checked) {
+                self.checked = root.value;
+            }
         }
     }
 }
