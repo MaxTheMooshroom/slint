@@ -126,7 +126,7 @@ impl PlanesLog {
             let rect = candidate.rect;
             let _ = write!(
                 frame.candidates,
-                " {}{}{}{}{}{}({:.0},{:.0} {:.0}x{:.0}){}",
+                " {}{}{}{}{}{}({:.0},{:.0} {:.0}x{:.0}){}{}",
                 if candidate.plane_hint { "P" } else { "" },
                 if candidate.cache_rendering_hint { "C" } else { "" },
                 if candidate.animates_position { "A" } else { "" },
@@ -137,6 +137,13 @@ impl PlanesLog {
                 rect.origin.y,
                 rect.size.width,
                 rect.size.height,
+                match candidate.rect.intersection(&candidate.clip) {
+                    Some(visible) if visible != candidate.rect => format!(
+                        "&({:.0},{:.0} {:.0}x{:.0})",
+                        visible.origin.x, visible.origin.y, visible.size.width, visible.size.height
+                    ),
+                    _ => String::new(),
+                },
                 candidate.parent.map(|parent| format!("<{parent}")).unwrap_or_default(),
             );
         }
