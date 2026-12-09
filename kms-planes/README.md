@@ -79,7 +79,7 @@ Each candidate follows as `[P][C][A][*](+|-|x)[r](x,y wxh)[&(x,y wxh)][<n][^(x,y
 - `P`: it has `plane-hint`.
 - `C`: it has `cache-rendering-hint`.
 - `A`: its position can animate.
-- `*`: it counts as moving.
+- `*`: it counts as moving. A small one doesn't, nor, until it stops, one whose plane rendered it in 3 frames in a row.
 - `+` or `-`: it's on a plane or not.
 - `x`: it's not, since the window paints over it.
 - `r`: it was painted again this frame.
