@@ -56,6 +56,29 @@ pub fn plane_candidates(
     window: &WindowInner,
     item_trees: &[(ItemTreeWeak, LogicalPoint)],
 ) -> Vec<PlaneCandidate> {
+    #[cfg(feature = "std")]
+    let start = std::time::Instant::now();
+    let candidates = find_candidates(window, item_trees);
+    #[cfg(feature = "std")]
+    SCAN_TIME.set(start.elapsed());
+    candidates
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static SCAN_TIME: core::cell::Cell<core::time::Duration> = Default::default();
+}
+
+/// How long the latest [`plane_candidates`] call on this thread took, for diagnostics.
+#[cfg(feature = "std")]
+pub fn last_scan_time() -> core::time::Duration {
+    SCAN_TIME.get()
+}
+
+fn find_candidates(
+    window: &WindowInner,
+    item_trees: &[(ItemTreeWeak, LogicalPoint)],
+) -> Vec<PlaneCandidate> {
     let window_adapter = window.window_adapter();
     let window_rect = LogicalRect::from_size(crate::lengths::logical_size_from_api(
         window_adapter.size().to_logical(window.scale_factor()),
@@ -136,6 +159,14 @@ impl PlaneChooser {
         chosen.sort_unstable();
         remove_covered(candidates, &mut chosen);
         chosen
+    }
+
+    /// Whether `candidate`, from the latest [`Self::choose`] call, counted as moving there.
+    pub fn is_moving(&self, candidate: &PlaneCandidate) -> bool {
+        let layer = candidate.layer.downgrade();
+        self.animated
+            .iter()
+            .any(|(animated, _, still)| *animated == layer && *still < MOVING_FRAMES)
     }
 }
 

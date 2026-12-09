@@ -58,11 +58,34 @@ To compare frames with planes and without, capture each position in a run of its
 In one run, a door that moves without rendering again keeps the fraction of a pixel it was rendered at,
 so its edges differ by antialiasing.
 
-For frame times, apply `frame-timing.patch` to the repository before building, and revert it afterwards.
-It prints each frame's wall time and the process's CPU time since the previous frame.
+For frame times, set `SLINT_KMS_PLANES_LOG`, described in [Plane Diagnostics](#plane-diagnostics).
 
 Timings only compare runs with each other:
 the guest has one CPU, and its CPU time comes in 10 ms steps.
+
+## Plane Diagnostics
+
+These work in any application, on hardware too.
+Set `SLINT_KMS_PLANES_LOG` when running a program that renders over dma-buf:
+
+- `frames`: a line per frame.
+- `summary`: a line every 5 seconds, with the means and maxima over that time.
+
+A frame line gives the frame's wall and process CPU time, whether the window was drawn,
+and the time taken by the scan for candidates, the choice of planes, and showing and painting the layers.
+It then counts the layers promoted to planes and demoted from them, and the megabytes of plane buffers.
+Each candidate follows as `[P][C][A][*](+|-)[r](x,y wxh)`:
+
+- `P`: it has `plane-hint`.
+- `C`: it has `cache-rendering-hint`.
+- `A`: its position can animate.
+- `*`: it counts as moving.
+- `+` or `-`: it's on a plane or not.
+- `r`: it was painted again this frame.
+
+To list the elements whose position can animate, set `SLINT_DEBUG_ANIMATES_POSITION=1` when compiling `.slint` files
+with `SLINT_ENABLE_EXPERIMENTAL_FEATURES=plane-hint`.
+The compiler then warns at each of them.
 
 ## Pointer
 
