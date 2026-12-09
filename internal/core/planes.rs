@@ -121,15 +121,31 @@ fn find_candidates(
 /// How many frames after it last moved a layer with only `animates-position` counts as moving.
 const MOVING_FRAMES: u32 = 2;
 
+/// After its plane rendered it in this many frames in a row,
+/// a moving layer no longer counts as moving until it stops.
+/// Its plane then costs more than the window rendering it.
+const RENDERED_FRAMES: u32 = 3;
+
 /// Picks the candidates that display planes show, frame by frame.
 ///
 /// A layer with only `animates-position` goes on a plane while it moves,
 /// so the chooser remembers where those layers were in the previous frame.
 #[derive(Default)]
 pub struct PlaneChooser {
-    /// The layers with `animates-position` in the previous frame,
-    /// with their origin and the number of frames since they last moved.
-    animated: Vec<(ItemWeak, LogicalPoint, u32)>,
+    /// The layers with `animates-position` in the previous frame.
+    animated: Vec<Animated>,
+}
+
+/// A layer with `animates-position`, as the chooser saw it in a frame.
+struct Animated {
+    layer: ItemWeak,
+    origin: LogicalPoint,
+    /// The number of frames since it last moved.
+    still: u32,
+    /// In how many frames in a row its plane rendered it, since it last stopped.
+    rendered: u32,
+    /// Whether it counted as moving.
+    moving: bool,
 }
 
 /// The candidates that display planes show in a frame, from [`PlaneChooser::choose`].
@@ -149,6 +165,10 @@ impl PlaneChooser {
     /// Picks up to `count` planes' worth of this frame's `candidates` for which `fits` holds.
     /// Candidates with `plane-hint` and moving ones come first,
     /// then those with `cache-rendering-hint`, and outer ones before those they contain.
+    ///
+    /// A candidate with `animates-position` counts as moving while its origin changes,
+    /// if at least `min_moving_area` of it shows, in square logical pixels,
+    /// and until [`Self::shown`] reports that its plane rendered it in a few frames in a row.
     /// None of the chosen candidates contains another,
     /// or is covered by one that isn't chosen, unless [`PlaneChoice::split`] puts that one above.
     ///
@@ -160,6 +180,7 @@ impl PlaneChooser {
         candidates: &[PlaneCandidate],
         count: usize,
         can_split: bool,
+        min_moving_area: f32,
         fits: impl Fn(&PlaneCandidate) -> bool,
     ) -> PlaneChoice {
         let previous = core::mem::take(&mut self.animated);
@@ -170,15 +191,29 @@ impl PlaneChooser {
             let mut moving = false;
             if candidate.animates_position {
                 let layer = candidate.layer.downgrade();
-                let still = match previous.iter().find(|(previous, ..)| *previous == layer) {
-                    Some((_, origin, still)) if *origin == candidate.origin => {
-                        still.saturating_add(1)
+                let previous = previous.iter().find(|previous| previous.layer == layer);
+                let still = match previous {
+                    Some(previous) if previous.origin == candidate.origin => {
+                        previous.still.saturating_add(1)
                     }
                     Some(_) => 0,
                     None => MOVING_FRAMES,
                 };
-                moving = still < MOVING_FRAMES;
-                self.animated.push((layer, candidate.origin, still));
+                let rendered = match previous {
+                    Some(previous) if still < MOVING_FRAMES => previous.rendered,
+                    _ => 0,
+                };
+                let visible = candidate.rect.intersection(&candidate.clip).unwrap_or_default();
+                moving = still < MOVING_FRAMES
+                    && rendered < RENDERED_FRAMES
+                    && visible.area() >= min_moving_area;
+                self.animated.push(Animated {
+                    layer,
+                    origin: candidate.origin,
+                    still,
+                    rendered,
+                    moving,
+                });
             }
             if !fits(candidate) {
                 continue;
@@ -232,15 +267,22 @@ impl PlaneChooser {
     /// It goes off its plane once it stops,
     /// so keep rendering frames while this holds, even if nothing else changes.
     pub fn settling(&self) -> bool {
-        self.animated.iter().any(|(_, _, still)| *still < MOVING_FRAMES)
+        self.animated.iter().any(|animated| animated.still < MOVING_FRAMES)
     }
 
     /// Whether `candidate`, from the latest [`Self::choose`] call, counted as moving there.
     pub fn is_moving(&self, candidate: &PlaneCandidate) -> bool {
         let layer = candidate.layer.downgrade();
-        self.animated
-            .iter()
-            .any(|(animated, _, still)| *animated == layer && *still < MOVING_FRAMES)
+        self.animated.iter().any(|animated| animated.layer == layer && animated.moving)
+    }
+
+    /// Records that a plane shows `candidate`, from the latest [`Self::choose`] call,
+    /// and whether the plane rendered it again rather than showing an earlier rendering.
+    pub fn shown(&mut self, candidate: &PlaneCandidate, rendered: bool) {
+        let layer = candidate.layer.downgrade();
+        if let Some(animated) = self.animated.iter_mut().find(|animated| animated.layer == layer) {
+            animated.rendered = if rendered { animated.rendered + 1 } else { 0 };
+        }
     }
 }
 
