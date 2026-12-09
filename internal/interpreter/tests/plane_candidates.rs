@@ -421,9 +421,31 @@ fn layers_with_plane_hint_get_planes_first() {
         PlaneChooser::default().choose(&candidates, count, false, 0., fits).layers
     };
     assert_eq!(choose(1, |_| true), [1]);
-    assert_eq!(choose(3, |_| true), [1, 2]);
+    // The first cached one is covered by the second, which takes its plane.
+    assert_eq!(choose(3, |_| true), [1, 2, 3]);
     assert_eq!(choose(4, |_| true), [0, 1, 2, 3]);
     assert_eq!(choose(4, |candidate| candidate.opacity >= 1.), [1, 2]);
+}
+
+#[test]
+fn larger_cached_layers_get_planes_first() {
+    let instance = compile(
+        r#"
+        export component TestCase inherits Window {
+            Rectangle { x: 0; y: 0; width: 20px; height: 20px; cache-rendering-hint: true; background: red; }
+            Rectangle { x: 100px; y: 0; width: 200px; height: 100px; cache-rendering-hint: true; background: red; }
+            Rectangle { x: 0; y: 100px; width: 50px; height: 50px; cache-rendering-hint: true; background: red; }
+            // Mostly outside the window.
+            Rectangle { x: 380px; y: 200px; width: 300px; height: 300px; cache-rendering-hint: true; background: red; }
+        }
+        "#,
+    );
+    let candidates = candidates(&instance);
+    let choose =
+        |count| PlaneChooser::default().choose(&candidates, count, false, 0., |_| true).layers;
+    assert_eq!(choose(1), [1]);
+    assert_eq!(choose(2), [1, 2]);
+    assert_eq!(choose(3), [1, 2, 3]);
 }
 
 #[test]
