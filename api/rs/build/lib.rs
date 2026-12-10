@@ -51,6 +51,33 @@ fn main() {
 ```
 */
 #![cfg_attr(
+    feature = "lsp",
+    doc =
+r#"
+## Slint LSP Server
+
+Using this crate in a build script adds context to the compiler that is not visible to the Slint LSP Server.
+Add `.generate_file_for_lsp(true)` to generate a dynamic project file for the LSP to see configured include paths
+and library paths.
+
+The generated project file is located at `${OUT_DIR}/slint-lsp/slint-project.json` and will be automatically
+discovered by the slint LSP and merged with other project files.
+
+### Example
+
+In the `build.rs` file:
+
+```ignore
+fn main() {
+    slint_build::compile_with_config(
+        "ui/hello.slint",
+        CompilerConfiguration::new().generate_file_for_lsp(true)
+    ).unwrap();
+}
+```
+"#
+)]
+#![cfg_attr(
     feature = "document-features",
     doc = concat!("## Feature flags\n\n", document_features::document_features!())
 )]
@@ -82,6 +109,8 @@ pub use i_slint_compiler::DefaultTranslationContext;
 #[derive(Clone, Default)]
 pub struct CompilerConfiguration {
     overrides: project_file::Overrides,
+    #[cfg(feature = "lsp")]
+    generate_target_project_file: bool,
 }
 
 /// How should the Slint compiler embed images and fonts
@@ -300,6 +329,16 @@ impl CompilerConfiguration {
         self
     }
 
+    /// Whether to generate a project file for the slint lsp from this configuration when compiling.
+    ///
+    /// The location of the project file is `${CARGO_TARGET_DIR}/slint-lsp/slint-project.json`.
+    #[cfg(feature = "lsp")]
+    #[must_use]
+    pub fn generate_file_for_lsp(mut self, generate: bool) -> Self {
+        self.generate_target_project_file = generate;
+        self
+    }
+
     /// Converts any relative include_paths or library_paths to absolute paths relative to the manifest_dir.
     #[must_use]
     fn with_absolute_paths(mut self, manifest_dir: &std::path::Path) -> Self {
@@ -346,6 +385,39 @@ impl CompilerConfiguration {
         config
     }
 
+    #[cfg(feature = "lsp")]
+    fn resolve_lsp_project_file(&self, out_dir: &Path) -> Result<(), CompileError> {
+        let slint_lsp_dir = out_dir.join("slint-lsp");
+        let lsp_project_file_path = slint_lsp_dir.join(i_slint_compiler::project_file::FILE_NAME);
+
+        if !slint_lsp_dir.exists() {
+            std::fs::create_dir_all(slint_lsp_dir).map_err(|err| {
+                CompileError::LspProjectFile(LspProjectFileError::TargetSlintLspDirCreate(err))
+            })?;
+        }
+
+        let lsp_project_file = std::fs::File::create(&lsp_project_file_path)
+            .map_err(|err| CompileError::LspProjectFile(LspProjectFileError::WriteFile(err)))?;
+
+        match &self.overrides.project.edition {
+            None => {
+                let mut project_data = self.overrides.project.clone();
+                project_data.edition = Some(i_slint_compiler::project_file::SlintEdition::current());
+
+                serde_json::to_writer(lsp_project_file, &project_data).map_err(|err| {
+                    CompileError::LspProjectFile(LspProjectFileError::SerializeOverrides(err))
+                })?;
+            },
+            _ => {
+                serde_json::to_writer(lsp_project_file, &self.overrides.project.edition).map_err(|err| {
+                    CompileError::LspProjectFile(LspProjectFileError::SerializeOverrides(err))
+                })?;
+            }
+        };
+
+        Ok(())
+    }
+
     #[cfg(test)]
     fn resolve_project_file(
         self,
@@ -359,13 +431,37 @@ impl CompilerConfiguration {
     }
 }
 
+/// Error returned when generating a dynamic project-file for the slint LSP
+#[derive(derive_more::Error, derive_more::Display, Debug)]
+#[cfg(feature = "lsp")]
+#[non_exhaustive]
+pub enum LspProjectFileError {
+    /// Cannot create the directory `${CARGO_TARGET_DIR}/slint-lsp/`
+    #[display("Cannot create the directory `${{CARGO_TARGET_DIR}}/slint-lsp/`: {_0}")]
+    TargetSlintLspDirCreate(std::io::Error),
+    /// Missing env var `${CARGO_PKG_NAME}`
+    #[display("Missing env var `${{CARGO_PKG_NAME}}")]
+    #[cfg(feature = "experimental-module-builds")]
+    MissingPackageName,
+    /// Cannot write project overrides to file `${CARGO_TARGET_DIR}/slint-lsp/slint-project.json`
+    #[display(
+        "Cannot write project overrides to file `${{CARGO_TARGET_DIR}}/slint-lsp/slint-project.json`: {_0}"
+    )]
+    WriteFile(std::io::Error),
+    /// Failed to serialize the config's project-overrides to `${CARGO_TARGET_DIR}/slint-lsp/slint-project.json`
+    #[display(
+        "Failed to serialize the config's project-overrides to `${{CARGO_TARGET_DIR}}/slint-lsp/slint-project.json`: {_0}"
+    )]
+    SerializeOverrides(serde_json::Error),
+}
+
 /// Error returned by the `compile` function
 #[derive(derive_more::Error, derive_more::Display, Debug)]
 #[non_exhaustive]
 pub enum CompileError {
-    /// Cannot read environment variable CARGO_MANIFEST_DIR or OUT_DIR. The build script need to be run via cargo.
+    /// Cannot read environment variable CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, or OUT_DIR. The build script need to be run via cargo.
     #[display(
-        "Cannot read environment variable CARGO_MANIFEST_DIR or OUT_DIR. The build script need to be run via cargo."
+        "Cannot read environment variable CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, or OUT_DIR. The build script need to be run via cargo."
     )]
     NotRunViaCargo,
     /// Parse error. The error are printed in the stderr, and also are in the vector
@@ -374,6 +470,10 @@ pub enum CompileError {
     /// Cannot write the generated file
     #[display("Cannot write the generated file: {_0}")]
     SaveError(std::io::Error),
+    /// Cannot write the project file for the slint LSP
+    #[display("Cannot write the project file for the slint LSP: {_0}")]
+    #[cfg(feature = "lsp")]
+    LspProjectFile(LspProjectFileError),
 }
 
 #[cfg(test)]
@@ -431,13 +531,21 @@ pub fn compile_with_config(
     let manifest_path = std::path::PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR").ok_or(CompileError::NotRunViaCargo)?,
     );
+    let out_path = std::path::PathBuf::from(
+        env::var_os("OUT_DIR").ok_or(CompileError::NotRunViaCargo)?
+    );
     let (input, input_files) = load_input(project_file::resolve_relative_path(
         &manifest_path,
         path.as_ref().to_path_buf(),
     ))?;
 
+    #[cfg(feature = "lsp")]
+    if config.generate_target_project_file {
+        config.resolve_lsp_project_file(&out_path)?;
+    }
+
     let absolute_rust_output_file_path =
-        Path::new(&env::var_os("OUT_DIR").ok_or(CompileError::NotRunViaCargo)?).join(
+        Path::new(&out_path).join(
             input
                 .source
                 .as_native_path()
@@ -516,6 +624,10 @@ pub fn compile_with_output_path(
     config: CompilerConfiguration,
 ) -> Result<Vec<std::path::PathBuf>, CompileError> {
     let (input, input_files) = load_input(input_slint_file_path.as_ref().to_path_buf())?;
+    #[cfg(feature = "lsp")]
+    if config.generate_target_project_file {
+        config.resolve_lsp_project_file(output_rust_file_path.as_ref().parent().unwrap())?;
+    }
     let config = config.resolve(input.project_file.as_ref());
     compile_resolved(input, input_files, output_rust_file_path.as_ref(), config)
 }
@@ -1127,5 +1239,46 @@ fn project_file_can_be_compiled_directly() {
         )
         .unwrap();
         assert!(dependencies.contains(&i_slint_compiler::source_path::clean_path(&project_file)));
+    });
+}
+
+#[cfg(feature = "lsp")]
+#[test]
+fn lsp_project_file_does_not_generate_when_disabled() {
+    with_temp_test_dir("dynamic_project_file_does_not_generate", |test_root| {
+        let project_file = project_file_path_in(test_root);
+        std::fs::write(&project_file, r#"{"edition":"1.19","main":"main.slint"}"#).unwrap();
+        std::fs::write(test_root.join("main.slint"), "export component Main inherits Window { }")
+            .unwrap();
+        compile_with_output_path(
+            &project_file,
+            test_root.join("main.rs"),
+            CompilerConfiguration::new().generate_file_for_lsp(false),
+        )
+        .unwrap();
+        assert!(!test_root.join("slint-lsp").exists());
+    });
+}
+
+#[cfg(feature = "lsp")]
+#[test]
+fn lsp_project_file_generates() {
+    with_temp_test_dir("dynamic_project_file_does_not_generate", |test_root| {
+        let project_file = project_file_path_in(test_root);
+        let generated_proj_filepath = project_file_path_in(test_root.join("slint-lsp"));
+        std::fs::write(&project_file, r#"{"edition":"1.19","main":"main.slint"}"#).unwrap();
+        std::fs::write(test_root.join("main.slint"), "export component Main inherits Window { }")
+            .unwrap();
+
+        compile_with_output_path(
+            &project_file,
+            test_root.join("main.rs"),
+            CompilerConfiguration::new().generate_file_for_lsp(true),
+        )
+        .unwrap();
+        assert!(generated_proj_filepath.is_file());
+
+        let generated_proj_file = std::fs::File::open(&generated_proj_filepath).unwrap();
+        assert!(serde_json::from_reader::<std::fs::File, i_slint_compiler::project_file::ProjectFileData>(generated_proj_file).is_ok());
     });
 }
