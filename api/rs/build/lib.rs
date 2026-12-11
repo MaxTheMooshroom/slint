@@ -439,10 +439,6 @@ pub enum LspProjectFileError {
     /// Cannot create the directory `${OUT_DIR}/slint-lsp/`
     #[display("Cannot create the directory `${{OUT_DIR}}/slint-lsp/`: {_0}")]
     OutDirSlintLspCreate(std::io::Error),
-    /// Missing env var `${CARGO_PKG_NAME}`
-    #[display("Missing env var `${{CARGO_PKG_NAME}}")]
-    #[cfg(feature = "experimental-module-builds")]
-    MissingPackageName,
     /// Cannot write project overrides to file `${OUT_DIR}/slint-lsp/slint-project.json`
     #[display(
         "Cannot write project overrides to file `${{OUT_DIR}}/slint-lsp/slint-project.json`: {_0}"
