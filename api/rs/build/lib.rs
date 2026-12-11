@@ -57,7 +57,7 @@ fn main() {
 
 Using this crate in a build script adds context to the compiler that is not visible to the Slint LSP Server.
 Add `.generate_file_for_lsp(true)` to generate a dynamic project file for the LSP to see configured include paths
-and library paths.
+and library paths. No project file will be generated if the include paths and library paths are both empty.
 
 The generated project file is located at `${OUT_DIR}/slint-lsp/slint-project.json` and will be automatically
 discovered by the slint LSP and merged with other project files.
@@ -70,7 +70,9 @@ In the `build.rs` file:
 fn main() {
     slint_build::compile_with_config(
         "ui/hello.slint",
-        CompilerConfiguration::new().generate_file_for_lsp(true)
+        CompilerConfiguration::new()
+            .with_include_paths(vec![PathBuf::from("my/include/path")])
+            .generate_file_for_lsp(true)
     ).unwrap();
 }
 ```
