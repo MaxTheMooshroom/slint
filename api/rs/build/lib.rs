@@ -387,7 +387,7 @@ impl CompilerConfiguration {
 
     #[cfg(feature = "lsp")]
     fn resolve_lsp_project_file(&self, out_dir: &Path) -> Result<(), CompileError> {
-        if self.generate_target_project_file {
+        if !self.generate_target_project_file {
             return Ok(());
         }
 
