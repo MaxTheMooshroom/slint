@@ -493,9 +493,9 @@ pub enum LspProjectFileError {
 #[derive(derive_more::Error, derive_more::Display, Debug)]
 #[non_exhaustive]
 pub enum CompileError {
-    /// Cannot read environment variable CARGO_MANIFEST_DIR, or OUT_DIR. The build script need to be run via cargo.
+    /// Cannot read environment variable CARGO_MANIFEST_DIR or OUT_DIR. The build script need to be run via cargo.
     #[display(
-        "Cannot read environment variable CARGO_MANIFEST_DIR, or OUT_DIR. The build script need to be run via cargo."
+        "Cannot read environment variable CARGO_MANIFEST_DIR or OUT_DIR. The build script need to be run via cargo."
     )]
     NotRunViaCargo,
     /// Parse error. The error are printed in the stderr, and also are in the vector
@@ -575,7 +575,7 @@ pub fn compile_with_config(
     #[cfg(feature = "lsp")]
     config.write_dynamic_project_file(&out_path)?;
 
-    let absolute_rust_output_file_path = Path::new(&out_path).join(
+    let absolute_rust_output_file_path = out_path.join(
         input
             .source
             .as_native_path()
