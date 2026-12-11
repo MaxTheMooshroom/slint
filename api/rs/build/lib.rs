@@ -331,7 +331,7 @@ impl CompilerConfiguration {
 
     /// Whether to generate a project file for the slint lsp from this configuration when compiling.
     ///
-    /// The location of the project file is `${CARGO_TARGET_DIR}/slint-lsp/slint-project.json`.
+    /// The location of the project file is `${OUT_DIR}/slint-lsp/slint-project.json`.
     #[cfg(feature = "lsp")]
     #[must_use]
     pub fn generate_file_for_lsp(mut self, generate: bool) -> Self {
@@ -392,7 +392,7 @@ impl CompilerConfiguration {
 
         if !slint_lsp_dir.exists() {
             std::fs::create_dir_all(slint_lsp_dir).map_err(|err| {
-                CompileError::LspProjectFile(LspProjectFileError::TargetSlintLspDirCreate(err))
+                CompileError::LspProjectFile(LspProjectFileError::OutDirSlintLspCreate(err))
             })?;
         }
 
@@ -436,21 +436,21 @@ impl CompilerConfiguration {
 #[cfg(feature = "lsp")]
 #[non_exhaustive]
 pub enum LspProjectFileError {
-    /// Cannot create the directory `${CARGO_TARGET_DIR}/slint-lsp/`
-    #[display("Cannot create the directory `${{CARGO_TARGET_DIR}}/slint-lsp/`: {_0}")]
-    TargetSlintLspDirCreate(std::io::Error),
+    /// Cannot create the directory `${OUT_DIR}/slint-lsp/`
+    #[display("Cannot create the directory `${{OUT_DIR}}/slint-lsp/`: {_0}")]
+    OutDirSlintLspCreate(std::io::Error),
     /// Missing env var `${CARGO_PKG_NAME}`
     #[display("Missing env var `${{CARGO_PKG_NAME}}")]
     #[cfg(feature = "experimental-module-builds")]
     MissingPackageName,
-    /// Cannot write project overrides to file `${CARGO_TARGET_DIR}/slint-lsp/slint-project.json`
+    /// Cannot write project overrides to file `${OUT_DIR}/slint-lsp/slint-project.json`
     #[display(
-        "Cannot write project overrides to file `${{CARGO_TARGET_DIR}}/slint-lsp/slint-project.json`: {_0}"
+        "Cannot write project overrides to file `${{OUT_DIR}}/slint-lsp/slint-project.json`: {_0}"
     )]
     WriteFile(std::io::Error),
-    /// Failed to serialize the config's project-overrides to `${CARGO_TARGET_DIR}/slint-lsp/slint-project.json`
+    /// Failed to serialize the config's project-overrides to `${OUT_DIR}/slint-lsp/slint-project.json`
     #[display(
-        "Failed to serialize the config's project-overrides to `${{CARGO_TARGET_DIR}}/slint-lsp/slint-project.json`: {_0}"
+        "Failed to serialize the config's project-overrides to `${{OUT_DIR}}/slint-lsp/slint-project.json`: {_0}"
     )]
     SerializeOverrides(serde_json::Error),
 }
@@ -459,9 +459,9 @@ pub enum LspProjectFileError {
 #[derive(derive_more::Error, derive_more::Display, Debug)]
 #[non_exhaustive]
 pub enum CompileError {
-    /// Cannot read environment variable CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, or OUT_DIR. The build script need to be run via cargo.
+    /// Cannot read environment variable CARGO_MANIFEST_DIR, or OUT_DIR. The build script need to be run via cargo.
     #[display(
-        "Cannot read environment variable CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, or OUT_DIR. The build script need to be run via cargo."
+        "Cannot read environment variable CARGO_MANIFEST_DIR, or OUT_DIR. The build script need to be run via cargo."
     )]
     NotRunViaCargo,
     /// Parse error. The error are printed in the stderr, and also are in the vector
