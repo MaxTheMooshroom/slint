@@ -387,6 +387,10 @@ impl CompilerConfiguration {
 
     #[cfg(feature = "lsp")]
     fn resolve_lsp_project_file(&self, out_dir: &Path) -> Result<(), CompileError> {
+        if self.generate_target_project_file {
+            return Ok(());
+        }
+
         let slint_lsp_dir = out_dir.join("slint-lsp");
         let lsp_project_file_path = slint_lsp_dir.join(i_slint_compiler::project_file::FILE_NAME);
 
@@ -536,9 +540,7 @@ pub fn compile_with_config(
     ))?;
 
     #[cfg(feature = "lsp")]
-    if config.generate_target_project_file {
-        config.resolve_lsp_project_file(&out_path)?;
-    }
+    config.resolve_lsp_project_file(&out_path)?;
 
     let absolute_rust_output_file_path =
         Path::new(&out_path).join(
@@ -621,9 +623,7 @@ pub fn compile_with_output_path(
 ) -> Result<Vec<std::path::PathBuf>, CompileError> {
     let (input, input_files) = load_input(input_slint_file_path.as_ref().to_path_buf())?;
     #[cfg(feature = "lsp")]
-    if config.generate_target_project_file {
-        config.resolve_lsp_project_file(output_rust_file_path.as_ref().parent().unwrap())?;
-    }
+    config.resolve_lsp_project_file(output_rust_file_path.as_ref().parent().unwrap())?;
     let config = config.resolve(input.project_file.as_ref());
     compile_resolved(input, input_files, output_rust_file_path.as_ref(), config)
 }
