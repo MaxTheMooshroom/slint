@@ -257,6 +257,363 @@ pub fn run_with_window_setup(
     Ok(())
 }
 
+#[cfg(feature = "dynamic-roots")]
+#[derive(Clone, Default)]
+pub(crate) struct ResolvedCargoConfig {
+    /// The filepath to cargo, or an executable name to search `$PATH` for.
+    executable: PathBuf,
+    /// The arguments provided to cargo.
+    args: Vec<String>,
+    /// The path of the manifest to parse the out-dir of and, if
+    /// [`CargoConfig::Unresolved::override_command`] wasn't used, the manifest-path
+    /// used for the cargo invocation.
+    manifest_path: String,
+}
+
+/// A configuration object for cargo invocations.
+#[cfg(feature = "dynamic-roots")]
+#[derive(Clone)]
+pub(crate) enum CargoConfig {
+    /// The actual configuration values, used to generate the cli args for cargo
+    Unresolved {
+        /// The filepath to cargo, defaults to searching `$PATH` for "cargo.exe" on windows,
+        /// otherwise just "cargo".
+        executable: Option<PathBuf>,
+        /// which cargo command to use for determining the out-dir of a crate,
+        /// defaults to "check".
+        command: Option<String>,
+        /// Extra arguments provided in addition to [`Self::BASE_ARGS`] and `--manifest-dir <path>`.
+        extra_args: Vec<String>,
+        /// Replace ALL arguments to `cargo <command>`.
+        override_command: Option<Vec<String>>,
+    },
+    /// A mostly pre-resolved form of the config, used to avoid duplicate work for
+    /// consecutive checks on a project root's cached crate manifest.
+    Resolved(ResolvedCargoConfig),
+}
+
+/// Parse the stdout content of a cargo command. It is expected that each line is its own JSON object.
+#[cfg(feature = "dynamic-roots")]
+fn parse_for_outdir(config: &ResolvedCargoConfig, messages: &str) -> Option<PathBuf> {
+    use serde_json::Value;
+    use std::path::Path;
+
+    let manifest_path = Path::new(&config.manifest_path);
+
+    let mut id: Option<String> = None;
+    for line in messages.lines() {
+        let mut value: Value = serde_json::from_str(line)
+            .map_err(|e| tracing::error!("Failed to parse JSON: {e}"))
+            .ok()?;
+
+        let Some(message) = value.as_object_mut() else {
+            tracing::error!("Invalid Cargo message: Expected object, got {value:?}");
+            return None;
+        };
+
+        let Some(Value::String(reason)) = message.get("reason") else {
+            tracing::error!("Invalid Cargo message: Expected key 'reason' was not found or was not a string");
+            return None;
+        };
+
+        match (&id, reason.as_str()) {
+            (None, "compiler-artifact") => {
+                let Some(Value::String(msg_manifest_path)) = message.get("manifest_path") else {
+                    tracing::error!("Invalid Cargo message: Expected key 'manifest_path' was not found or was not a string");
+                    return None;
+                };
+
+                let Ok(msg_manifest_path) = Path::new(msg_manifest_path.as_str()).canonicalize() else {
+                    continue;
+                };
+
+                if !msg_manifest_path.eq(manifest_path) {
+                    continue;
+                }
+
+                let Some(Value::String(package_id)) = message.get("package_id") else {
+                    tracing::error!("Invalid Cargo message: Expected key 'package_id' was not found or was not a string");
+                    return None;
+                };
+
+                id = Some(package_id.clone());
+            },
+            (Some(id), "build-script-executed") => {
+                let Some(Value::String(package_id)) = message.get_mut("package_id").map(Value::take) else {
+                    tracing::error!("Invalid Cargo message: Expected key 'package_id' was not found or was not a string");
+                    return None;
+                };
+
+                if !package_id.eq(id) {
+                    continue;
+                }
+
+                let Some(Value::String(out_dir)) = message.get_mut("out_dir").map(Value::take) else {
+                    tracing::error!("Invalid Cargo message: Expected key 'out_dir' was not found or was not a string");
+                    return None;
+                };
+
+                return Some(PathBuf::from(out_dir));
+            }
+            _ => continue,
+        }
+    }
+
+    tracing::debug!("Failed to identify build script out-dir. Does the crate have a build script?");
+    None
+}
+
+/// Parse the stdout content of a cargo command. It is expected that each line is its own JSON object.
+#[cfg(feature = "dynamic-roots")]
+async fn parse_for_outdir_async(
+    config: &ResolvedCargoConfig,
+    mut lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+) -> Option<PathBuf> {
+    use serde_json::Value;
+    use std::path::Path;
+
+    let manifest_path = Path::new(&config.manifest_path);
+
+    let mut id: Option<String> = None;
+    let mut state: Option<Option<PathBuf>> = None;
+
+    while let Some(line) = lines.next_line().await
+        .map_err(|err| tracing::error!("Failed to read cargo's stdout: {err}"))
+        .ok()? {
+
+        let None = &state else {
+            continue;
+        };
+
+        let mut value: Value = match serde_json::from_str(&line) {
+            Ok(inner) => inner,
+            Err(e) => {
+                tracing::error!("Failed to parse JSON: {e}");
+                state = Some(None);
+                continue;
+            }
+        };
+
+        let Some(message) = value.as_object_mut() else {
+            tracing::error!("Invalid JSON: Expected object, got {value:?}");
+            state = Some(None);
+            continue;
+        };
+
+        let Some(Value::String(reason)) = message.get("reason") else {
+            tracing::error!("Invalid JSON: Expected key 'reason' was not found or was not a string");
+            state = Some(None);
+            continue;
+        };
+
+        match (&id, reason.as_str()) {
+            (None, "compiler-artifact") => {
+                let Some(Value::String(msg_manifest_path)) = message.get("manifest_path") else {
+                    tracing::error!("Invalid JSON: Expected key 'manifest_path' was not found or was not a string");
+                    state = Some(None);
+                    continue;
+                };
+
+                let Ok(msg_manifest_path) = Path::new(msg_manifest_path.as_str()).canonicalize() else {
+                    continue;
+                };
+
+                if !msg_manifest_path.eq(manifest_path) {
+                    continue;
+                }
+
+                let Some(Value::String(package_id)) = message.get("package_id") else {
+                    tracing::error!("Invalid JSON: Expected key 'package_id' was not found or was not a string");
+                    state = Some(None);
+                    continue;
+                };
+
+                id = Some(package_id.clone());
+            },
+            (Some(id), "build-script-executed") => {
+                let Some(Value::String(package_id)) = message.get_mut("package_id").map(Value::take) else {
+                    tracing::error!("Invalid JSON: Expected key 'package_id' was not found or was not a string");
+                    state = Some(None);
+                    continue;
+                };
+
+                if !package_id.eq(id) {
+                    continue;
+                }
+
+                let Some(Value::String(out_dir)) = message.get_mut("out_dir").map(Value::take) else {
+                    tracing::error!("Invalid JSON: Expected key 'out_dir' was not found or was not a string");
+                    state = Some(None);
+                    continue;
+                };
+
+                state = Some(Some(PathBuf::from(out_dir)));
+            }
+            _ => continue,
+        }
+    }
+
+    match state {
+        Some(inner) => inner,
+        None => {
+            tracing::debug!("Failed to identify build script out-dir. Does the crate have a build script?");
+            None
+        }
+    }
+}
+
+#[cfg(feature = "dynamic-roots")]
+impl ResolvedCargoConfig {
+    fn execute(&self) -> crate::Result<std::process::Output> {
+        std::process::Command::new(&self.executable)
+            .args(&self.args)
+            .output()
+            .map_err(Into::into)
+    }
+
+    fn execute_async(
+        &self,
+    ) -> crate::Result<(tokio::process::Child, tokio::process::ChildStdout, tokio::process::ChildStderr)> {
+        tokio::process::Command::new(&self.executable)
+            .args(&self.args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map(|mut child| {
+                let stdout = child.stdout.take().unwrap();
+                let stderr = child.stderr.take().unwrap();
+                (child, stdout, stderr)
+            })
+            .map_err(Into::into)
+    }
+
+    fn report_error(&self, msg: &str) {
+        tracing::error!(
+            "Cargo invocation failed: `{} {}` - {msg}",
+            self.args.join(" "),
+            self.executable.display(),
+        );
+    }
+}
+
+#[cfg(feature = "dynamic-roots")]
+impl CargoConfig {
+    const BASE_ARGS: &[&str] = &["--quiet", "--message-format=json"];
+
+    fn resolve(&mut self, manifest_path: String) -> &Self {
+        use std::path::Path;
+
+        if let Self::Unresolved { executable, command, extra_args, override_command } = self {
+            let cargo = executable.as_deref().unwrap_or(Path::new("cargo")).to_path_buf();
+            let command = std::iter::once(command.as_deref().unwrap_or("check").to_string());
+            let args: Vec<String> = match override_command {
+                Some(base_args) => command.chain(base_args.iter().cloned()).collect(),
+                None => {
+                    command
+                        .chain(Self::BASE_ARGS.iter().map(|&s| s.to_string()))
+                        .chain(extra_args.iter().cloned())
+                        .collect()
+                }
+            };
+
+            *self = Self::Resolved(ResolvedCargoConfig{
+                executable: cargo,
+                args,
+                manifest_path,
+            });
+        }
+
+        self
+    }
+
+    fn resolved(&mut self, manifest_path: String) -> &ResolvedCargoConfig {
+        let Self::Resolved(resolved) = self.resolve(manifest_path) else {
+            // [`Self::resolve()`] guarantees that this becomes [`Self::Resolved`].
+            unreachable!()
+        };
+
+        resolved
+    }
+
+    /// Invoke a cargo command, formatted as JSON, and parse it to determine the $OUT_DIR of
+    /// a project root's crate's build script.
+    #[allow(unused)]
+    pub(crate) fn query_for_outdir(&mut self, manifest_path: impl AsRef<std::path::Path>) -> Option<PathBuf> {
+        let manifest_path = manifest_path.as_ref().to_string_lossy().to_string();
+
+        tracing::debug!("invoking cargo on a manifest located at {}", &manifest_path);
+
+        let resolved = self.resolved(manifest_path);
+
+        let output = resolved.execute().ok()?;
+        if !output.status.success() {
+            resolved.report_error(&String::from_utf8_lossy(&output.stderr));
+            return None;
+        }
+
+        let messages = String::from_utf8_lossy(&output.stdout);
+        parse_for_outdir(resolved, &messages)
+    }
+
+    /// Invoke a cargo command, formatted as JSON, and parse it to determine the $OUT_DIR of
+    /// a project root's crate's build script.
+    #[allow(unused)]
+    pub(crate) async fn query_for_outdir_async(&mut self, manifest_path: impl AsRef<std::path::Path>) -> Option<PathBuf> {
+        use tokio::io::{AsyncReadExt, BufReader};
+
+        let manifest_path = manifest_path.as_ref().to_string_lossy().to_string();
+
+        tracing::debug!("invoking cargo on a manifest located at {}", &manifest_path);
+        
+        let resolved = self.resolved(manifest_path);
+
+        let (mut subprocess, mut stdout, mut stderr) = resolved.execute_async()
+            .map_err(|err| resolved.report_error(&err.to_string()))
+            .ok()?;
+
+        let stderr_task = tokio::spawn(async move {
+            let mut stderr = BufReader::new(stderr);
+            let mut errs = String::new();
+            stderr.read_to_string(&mut errs).await?;
+            Ok::<_, std::io::Error>(errs)
+        });
+
+        let lines = BufReader::new(stdout).lines();
+        let result = parse_for_outdir_async(resolved, lines).await;
+
+        let status = subprocess.wait().await
+            .map_err(|err| resolved.report_error(&err.to_string()))
+            .ok()?;
+
+        if !status.success() {
+            let task_result = match stderr_task.await {
+                Ok(inner) => inner.expect("Failed to read stderr of cargo invocation"),
+                Err(e) => {
+                    tracing::error!("task to drain cargo invocation's stdout failed: {e}");
+                    return None;
+                },
+            };
+
+            resolved.report_error(&task_result);
+            None
+        } else {
+            result
+        }
+    }
+}
+
+#[cfg(feature = "dynamic-roots")]
+impl std::default::Default for CargoConfig {
+    fn default() -> Self {
+        Self::Unresolved {
+            executable: Default::default(),
+            command: Default::default(),
+            extra_args: Default::default(),
+            override_command: Default::default(),
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -439,4 +796,7 @@ pub(crate) mod tests {
         assert!(matches!(receive(&mut receiver).await, PreviewToLspMessage::Exited));
         assert_reaped(process_id);
     }
+
+    // #[test]
+    // fn 
 }

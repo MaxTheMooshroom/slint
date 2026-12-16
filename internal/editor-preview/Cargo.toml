@@ -44,6 +44,8 @@ serial = [
   "i-slint-compiler/renderer-software",
   "i-slint-live-preview/serial",
 ]
+## Enable resolution of dynamic project roots from build scripts
+dynamic-roots = []
 ## Expose the test fixtures so that dependent crates can build on them
 testing = ["dep:i-slint-backend-testing", "dep:spin_on"]
 
