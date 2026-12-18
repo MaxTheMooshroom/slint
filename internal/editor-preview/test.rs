@@ -340,3 +340,178 @@ pub fn load(
         crate::editor_session::convert_diagnostics(&main_file, diag, session.document_cache.format),
     )
 }
+
+/// A testing utility for acting on traces during tests
+#[cfg(feature = "dynamic-roots")]
+pub(crate) enum TestSubscriber {
+    /// Collect each trace into a vec along with its [`tracing::Level`]
+    Collect(tracing::Level, std::sync::Arc<std::sync::RwLock<Vec<(tracing::Level, String)>>>),
+    /// Write each trace
+    Forward(tracing::Level, std::sync::Arc<std::sync::RwLock<dyn std::io::Write + Send + Sync>>),
+}
+
+#[cfg(feature = "dynamic-roots")]
+impl tracing::Subscriber for TestSubscriber {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool { true }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct MessageVisitor(Option<String>);
+
+        impl tracing::field::Visit for MessageVisitor {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = Some(format!("{value:?}"));
+                }
+            }
+
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "message" {
+                    self.0 = Some(value.to_owned());
+                }
+            }
+        }
+
+        let mut visitor = MessageVisitor(None);
+        event.record(&mut visitor);
+
+        let event_level = *event.metadata().level();
+        let message: String = visitor.0.unwrap();
+        match self {
+            Self::Collect(level, events) if *level <= event_level => {
+                events.write().unwrap().push((event_level, format!("{message}")));
+            },
+            Self::Forward(level, writer) if *level <= event_level => {
+                let mut writer_guard = writer.write().unwrap();
+                writeln!(*writer_guard, "\n{message}").unwrap();
+                writer_guard.flush().unwrap();
+            },
+            _ => {}
+        }
+    }
+}
+
+#[cfg(feature = "dynamic-roots")]
+impl TestSubscriber {
+    #[track_caller]
+    pub(crate) fn collect<T, F: FnOnce() -> T>(level: tracing::Level, f: F) -> (Vec<(tracing::Level, String)>, T) {
+        let events = std::sync::Arc::new(std::sync::RwLock::new(Vec::new()));
+        let result = tracing::subscriber::with_default(Self::Collect(level, events.clone()), f);
+        (std::mem::take(&mut *events.write().unwrap()), result)
+    }
+
+    pub(crate) async fn collect_async<
+        T,
+        Fut: std::future::Future<Output = T>,
+        F: FnOnce() -> Fut,
+    >(
+        level: tracing::Level,
+        f: F,
+    ) -> (Vec<(tracing::Level, String)>, T) {
+        let events = std::sync::Arc::new(std::sync::RwLock::new(Vec::new()));
+        let result = tracing::instrument::WithSubscriber::with_subscriber(
+            f(),
+            Self::Collect(level, events.clone()),
+        ).await;
+
+        (std::mem::take(&mut *events.write().unwrap()), result)
+    }
+
+    #[track_caller]
+    pub(crate) fn forward<T, F: FnOnce() -> T>(
+        level: tracing::Level,
+        writer: impl std::io::Write + Send + Sync + 'static,
+        f: F,
+    ) -> T {
+        tracing::subscriber::with_default(
+            Self::Forward(
+                level,
+                std::sync::Arc::new(std::sync::RwLock::new(writer)),
+            ),
+            f,
+        )
+    }
+
+    pub(crate) async fn forward_async<
+        T,
+        Fut: std::future::Future<Output = T>,
+        F: FnOnce() -> Fut,
+    >(
+        level: tracing::Level,
+        writer: impl std::io::Write + Send + Sync + 'static,
+        f: F,
+    ) -> T {
+        tracing::instrument::WithSubscriber::with_subscriber(
+            f(),
+            Self::Forward(
+                level,
+                std::sync::Arc::new(std::sync::RwLock::new(writer)),
+            ),
+        ).await
+    }
+}
+
+#[cfg(feature = "dynamic-roots")]
+#[allow(unused)]
+macro_rules! collect_traces {
+    ($level:path, $name:literal, || $f:expr $(,)?) => {
+        crate::test::TestSubscriber::collect($level, || {
+            let span = ::tracing::span!(::tracing::Level::TRACE, $name);
+            let _enter = span.enter();
+
+            $f
+        })
+    };
+    ($level:path, $name:literal, async || $f:expr $(,)?) => {
+        crate::test::TestSubscriber::collect_async($level, async {
+            let span = ::tracing::span!(::tracing::Level::TRACE, $name);
+            let _enter = span.enter();
+
+            $f
+        })
+    };
+}
+
+#[cfg(feature = "dynamic-roots")]
+#[allow(unused)]
+macro_rules! forward_traces {
+    ($level:path, $name:literal, stdout, || $f:expr $(,)?) => {
+        crate::test::forward_traces!($level, $name, std::io::stdout(), || $f)
+    };
+    ($level:path, $name:literal, stderr, || $f:expr $(,)?) => {
+        crate::test::forward_traces!($level, $name, std::io::stderr(), || $f)
+    };
+    ($level:path, $name:literal, $where:expr, || $f:expr $(,)?) => {
+        crate::test::TestSubscriber::forward($level, $where, || {
+            let span = ::tracing::span!(::tracing::Level::TRACE, $name);
+            let _enter = span.enter();
+
+            $f
+        })
+    };
+    ($level:path, $name:literal, stdout, async || $f:expr $(,)?) => {
+        crate::test::forward_traces!($level, $name, std::io::stdout(), async || $f)
+    };
+    ($level:path, $name:literal, stderr, async || $f:expr $(,)?) => {
+        crate::test::forward_traces!($level, $name, std::io::stderr(), async || $f)
+    };
+    ($level:path, $name:literal, $where:expr, async || $f:expr $(,)?) => {
+        crate::test::TestSubscriber::forward_async($level, $where, async || {
+            let span = ::tracing::span!(::tracing::Level::TRACE, $name);
+            let _enter = span.enter();
+
+            $f
+        })
+    };
+}
+
+#[cfg(feature = "dynamic-roots")]
+#[allow(unused)]
+pub(crate) use {collect_traces, forward_traces};

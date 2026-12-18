@@ -618,6 +618,8 @@ impl std::default::Default for CargoConfig {
 pub(crate) mod tests {
     use super::*;
     use crate::LspToPreview;
+    #[cfg(feature = "dynamic-roots")]
+    use crate::test::{collect_traces, forward_traces};
     use std::io::{BufRead, Write};
 
     pub(crate) fn fixture_config(name: &str) -> (PathBuf, Vec<OsString>) {
@@ -664,6 +666,17 @@ pub(crate) mod tests {
         );
         std::io::stdout().flush().unwrap();
         true
+    }
+
+    #[cfg(feature = "dynamic-roots")]
+    #[inline(always)]
+    fn crate_meta() -> (PathBuf, String) {
+        let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_PATH"))
+            .canonicalize()
+            .unwrap();
+        let package_name = env!("CARGO_PKG_NAME").to_owned();
+
+        (manifest_path, package_name)
     }
 
     #[test]
@@ -797,6 +810,45 @@ pub(crate) mod tests {
         assert_reaped(process_id);
     }
 
-    // #[test]
-    // fn 
+    #[cfg(feature = "dynamic-roots")]
+    #[test]
+    fn cargo_check_self_with_defaults() {
+        let (manifest_path, package_name) = crate_meta();
+
+        let outdir_query = forward_traces!(
+            tracing::Level::DEBUG, "cargo-check-self-with-defaults", stdout,
+            || CargoConfig::default().query_for_outdir(manifest_path.as_path()),
+        );
+
+        let Some(path) = outdir_query else {
+            panic!("CargoConfig::default() failed to find out-dir for {}", manifest_path.display());
+        };
+
+        // default config doesn't necessarily have the same configuration as the current test,
+        // so we can't assume an exact match
+        assert!(path.ends_with("out"));
+        assert!(path.is_dir());
+        assert!(path.parent().unwrap().parent().unwrap().ends_with(&package_name));
+    }
+
+    #[cfg(feature = "dynamic-roots")]
+    #[tokio::test]
+    async fn cargo_check_self_with_defaults_async() {
+        let (manifest_path, package_name) = crate_meta();
+
+        let outdir_query = forward_traces!(
+            tracing::Level::DEBUG, "cargo-check-self-with-defaults", stdout,
+            async || CargoConfig::default().query_for_outdir_async(manifest_path.as_path()).await,
+        ).await;
+
+        let Some(path) = outdir_query else {
+            panic!("CargoConfig::default() failed to find out-dir for {}", manifest_path.display());
+        };
+
+        // default config doesn't necessarily have the same configuration as the current test,
+        // so we can't assume an exact match
+        assert!(path.ends_with("out"));
+        assert!(path.is_dir());
+        assert!(path.parent().unwrap().parent().unwrap().ends_with(&package_name));
+    }
 }
