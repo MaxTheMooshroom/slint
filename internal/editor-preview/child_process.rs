@@ -299,6 +299,7 @@ fn parse_for_outdir(config: &ResolvedCargoConfig, messages: &str) -> Option<Path
     use std::path::Path;
 
     let manifest_path = Path::new(&config.manifest_path);
+    let manifest_path_display = manifest_path.display();
 
     let mut id: Option<String> = None;
     for line in messages.lines() {
@@ -324,6 +325,7 @@ fn parse_for_outdir(config: &ResolvedCargoConfig, messages: &str) -> Option<Path
                 };
 
                 let Ok(msg_manifest_path) = Path::new(msg_manifest_path.as_str()).canonicalize() else {
+                    tracing::error!("Failed to canonicalize path: {msg_manifest_path}");
                     continue;
                 };
 
@@ -335,6 +337,8 @@ fn parse_for_outdir(config: &ResolvedCargoConfig, messages: &str) -> Option<Path
                     tracing::error!("Invalid Cargo message: Expected key 'package_id' was not found or was not a string");
                     return None;
                 };
+
+                tracing::debug!("identified package_id: {package_id}");
 
                 id = Some(package_id.clone());
             },
@@ -353,7 +357,12 @@ fn parse_for_outdir(config: &ResolvedCargoConfig, messages: &str) -> Option<Path
                     return None;
                 };
 
-                return Some(PathBuf::from(out_dir));
+                let Ok(out_dir) = Path::new(&out_dir).canonicalize() else {
+                    tracing::error!("Failed to canonicalize path: {out_dir}");
+                    return None;
+                };
+
+                return Some(out_dir);
             }
             _ => continue,
         }
@@ -415,6 +424,7 @@ async fn parse_for_outdir_async(
                 };
 
                 let Ok(msg_manifest_path) = Path::new(msg_manifest_path.as_str()).canonicalize() else {
+                    tracing::error!("Failed to canonicalize path: {msg_manifest_path}");
                     continue;
                 };
 
@@ -447,7 +457,13 @@ async fn parse_for_outdir_async(
                     continue;
                 };
 
-                state = Some(Some(PathBuf::from(out_dir)));
+                let Ok(out_dir) = Path::new(&out_dir).canonicalize() else {
+                    tracing::error!("Failed to canonicalize path: {out_dir}");
+                    state = Some(None);
+                    continue;
+                };
+
+                state = Some(Some(out_dir));
             }
             _ => continue,
         }
@@ -505,12 +521,13 @@ impl CargoConfig {
 
         if let Self::Unresolved { executable, command, extra_args, override_command } = self {
             let cargo = executable.as_deref().unwrap_or(Path::new("cargo")).to_path_buf();
-            let command = std::iter::once(command.as_deref().unwrap_or("check").to_string());
+            let command = std::iter::once(command.as_deref().unwrap_or("check").to_owned());
             let args: Vec<String> = match override_command {
                 Some(base_args) => command.chain(base_args.iter().cloned()).collect(),
                 None => {
                     command
                         .chain(Self::BASE_ARGS.iter().map(|&s| s.to_string()))
+                        .chain(["--manifest-path".to_owned(), manifest_path.clone()].into_iter())
                         .chain(extra_args.iter().cloned())
                         .collect()
                 }
@@ -539,7 +556,7 @@ impl CargoConfig {
     /// a project root's crate's build script.
     #[allow(unused)]
     pub(crate) fn query_for_outdir(&mut self, manifest_path: impl AsRef<std::path::Path>) -> Option<PathBuf> {
-        let manifest_path = manifest_path.as_ref().to_string_lossy().to_string();
+        let manifest_path = manifest_path.as_ref().to_string_lossy().to_owned();
 
         tracing::debug!("invoking cargo on a manifest located at {}", &manifest_path);
 
@@ -561,7 +578,7 @@ impl CargoConfig {
     pub(crate) async fn query_for_outdir_async(&mut self, manifest_path: impl AsRef<std::path::Path>) -> Option<PathBuf> {
         use tokio::io::{AsyncReadExt, BufReader};
 
-        let manifest_path = manifest_path.as_ref().to_string_lossy().to_string();
+        let manifest_path = std::fs::canonicalize(manifest_path).ok()?.to_string_lossy().to_string();
 
         tracing::debug!("invoking cargo on a manifest located at {}", &manifest_path);
         
