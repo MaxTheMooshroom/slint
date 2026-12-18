@@ -556,7 +556,7 @@ impl CargoConfig {
     /// a project root's crate's build script.
     #[allow(unused)]
     pub(crate) fn query_for_outdir(&mut self, manifest_path: impl AsRef<std::path::Path>) -> Option<PathBuf> {
-        let manifest_path = manifest_path.as_ref().to_string_lossy().to_owned();
+        let manifest_path = manifest_path.as_ref().to_string_lossy().into_owned();
 
         tracing::debug!("invoking cargo on a manifest located at {}", &manifest_path);
 
