@@ -299,7 +299,6 @@ fn parse_for_outdir(config: &ResolvedCargoConfig, messages: &str) -> Option<Path
     use std::path::Path;
 
     let manifest_path = Path::new(&config.manifest_path);
-    let manifest_path_display = manifest_path.display();
 
     let mut id: Option<String> = None;
     for line in messages.lines() {
@@ -517,6 +516,7 @@ impl CargoConfig {
     const BASE_ARGS: &[&str] = &["--quiet", "--message-format=json"];
 
     fn resolve(&mut self, manifest_path: String) -> &Self {
+    #[must_use]
         use std::path::Path;
 
         if let Self::Unresolved { executable, command, extra_args, override_command } = self {
@@ -635,8 +635,6 @@ impl std::default::Default for CargoConfig {
 pub(crate) mod tests {
     use super::*;
     use crate::LspToPreview;
-    #[cfg(feature = "dynamic-roots")]
-    use crate::test::{collect_traces, forward_traces};
     use std::io::{BufRead, Write};
 
     pub(crate) fn fixture_config(name: &str) -> (PathBuf, Vec<OsString>) {
@@ -832,7 +830,7 @@ pub(crate) mod tests {
     fn cargo_check_self_with_defaults() {
         let (manifest_path, package_name) = crate_meta();
 
-        let outdir_query = forward_traces!(
+        let outdir_query = crate::test::forward_traces!(
             tracing::Level::DEBUG, "cargo-check-self-with-defaults", stdout,
             || CargoConfig::default().query_for_outdir(manifest_path.as_path()),
         );
@@ -853,7 +851,7 @@ pub(crate) mod tests {
     async fn cargo_check_self_with_defaults_async() {
         let (manifest_path, package_name) = crate_meta();
 
-        let outdir_query = forward_traces!(
+        let outdir_query = crate::test::forward_traces!(
             tracing::Level::DEBUG, "cargo-check-self-with-defaults", stdout,
             async || CargoConfig::default().query_for_outdir_async(manifest_path.as_path()).await,
         ).await;
