@@ -513,43 +513,41 @@ impl ResolvedCargoConfig {
 
 #[cfg(feature = "dynamic-roots")]
 impl CargoConfig {
-    const BASE_ARGS: &[&str] = &["--quiet", "--message-format=json"];
+    const BASE_ARGS: &[&str] = &["--quiet", "--message-format=json", "--offline"];
 
-    fn resolve(&mut self, manifest_path: String) -> &Self {
     #[must_use]
+    fn resolved(&mut self, manifest_path: Option<String>) -> Option<&ResolvedCargoConfig> {
         use std::path::Path;
 
-        if let Self::Unresolved { executable, command, extra_args, override_command } = self {
-            let cargo = executable.as_deref().unwrap_or(Path::new("cargo")).to_path_buf();
-            let command = std::iter::once(command.as_deref().unwrap_or("check").to_owned());
-            let args: Vec<String> = match override_command {
-                Some(base_args) => command.chain(base_args.iter().cloned()).collect(),
-                None => {
-                    command
-                        .chain(Self::BASE_ARGS.iter().map(|&s| s.to_string()))
-                        .chain(["--manifest-path".to_owned(), manifest_path.clone()].into_iter())
-                        .chain(extra_args.iter().cloned())
-                        .collect()
-                }
-            };
+        match self {
+            Self::Unresolved { executable, command, extra_args, override_command } => {
+                let Some(manifest_path) = manifest_path else {
+                    tracing::error!("CargoConfig::resolved(None) called on an unresolved variant");
+                    return None;
+                };
+                let cargo = executable.as_deref().unwrap_or(Path::new("cargo")).to_path_buf();
+                let command = std::iter::once(command.as_deref().unwrap_or("check").to_owned());
+                let args: Vec<String> = match override_command {
+                    Some(base_args) => command.chain(base_args.iter().cloned()).collect(),
+                    None => {
+                        command
+                            .chain(Self::BASE_ARGS.iter().map(|&s| s.to_string()))
+                            .chain(["--manifest-path".to_owned(), manifest_path.clone()].into_iter())
+                            .chain(extra_args.iter().cloned())
+                            .collect()
+                    }
+                };
+        
+                *self = Self::Resolved(ResolvedCargoConfig{
+                    executable: cargo,
+                    args,
+                    manifest_path,
+                });
 
-            *self = Self::Resolved(ResolvedCargoConfig{
-                executable: cargo,
-                args,
-                manifest_path,
-            });
+                self.resolved(None)
+            },
+            Self::Resolved(inner) => Some(inner),
         }
-
-        self
-    }
-
-    fn resolved(&mut self, manifest_path: String) -> &ResolvedCargoConfig {
-        let Self::Resolved(resolved) = self.resolve(manifest_path) else {
-            // [`Self::resolve()`] guarantees that this becomes [`Self::Resolved`].
-            unreachable!()
-        };
-
-        resolved
     }
 
     /// Invoke a cargo command, formatted as JSON, and parse it to determine the $OUT_DIR of
@@ -560,7 +558,7 @@ impl CargoConfig {
 
         tracing::debug!("invoking cargo on a manifest located at {}", &manifest_path);
 
-        let resolved = self.resolved(manifest_path);
+        let resolved = self.resolved(Some(manifest_path))?;
 
         let output = resolved.execute().ok()?;
         if !output.status.success() {
@@ -582,7 +580,7 @@ impl CargoConfig {
 
         tracing::debug!("invoking cargo on a manifest located at {}", &manifest_path);
         
-        let resolved = self.resolved(manifest_path);
+        let resolved = self.resolved(Some(manifest_path))?;
 
         let (mut subprocess, mut stdout, mut stderr) = resolved.execute_async()
             .map_err(|err| resolved.report_error(&err.to_string()))
