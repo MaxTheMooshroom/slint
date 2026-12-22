@@ -168,6 +168,18 @@ enum DiscoveredProjectFile {
     File { path: PathBuf, state: Box<ProjectFileState> },
 }
 
+#[cfg(feature = "dynamic-roots")]
+#[derive(Clone, Default)]
+struct StaticWorkspaceRootInfo {
+    cargo_manifest: Option<PathBuf>,
+    build_dir: Option<PathBuf>,
+    dynamic_project_root: Option<PathBuf>,
+    dynamic_project_file_path: Option<PathBuf>,
+}
+
+#[cfg(not(feature = "dynamic-roots"))]
+type StaticWorkspaceRootInfo = ();
+
 /// The documents currently being edited, together with the state the preview
 /// needs to follow along.
 pub struct EditorSession {
@@ -183,7 +195,9 @@ pub struct EditorSession {
     compiler_config_defaults: crate::document_cache::CompilerConfiguration,
     startup_config_overrides: SessionConfigOverrides,
     workspace_config_overrides: SessionConfigOverrides,
-    workspace_roots: Vec<PathBuf>,
+    #[cfg(feature = "dynamic-roots")]
+    cargo_config: crate::child_process::CargoConfig,
+    workspace_roots: HashMap<PathBuf, StaticWorkspaceRootInfo>,
     active_projects: HashMap<PathBuf, ProjectFileState>,
     /// The project files of the open documents, broadest first.
     /// A shared document cache has one configuration, so their settings are merged.
@@ -193,7 +207,32 @@ pub struct EditorSession {
     rust_macro_editions: BTreeMap<Url, SlintEdition>,
 }
 
+#[cfg(feature = "dynamic-roots")]
+impl StaticWorkspaceRootInfo {
+    fn resolve(&mut self, manifest_path: Option<&std::path::Path>, cargo_config: &mut crate::child_process::CargoConfig) {
+        self.cargo_manifest = self.cargo_manifest.take().or_else(|| manifest_path.map(std::path::Path::to_path_buf));
+        self.build_dir = self.build_dir.take()
+            .or_else(|| {
+                self.cargo_manifest.as_deref()
+                    .map(|manifest_path| cargo_config.query_for_outdir(manifest_path))
+                    .flatten()
+            });
+        self.dynamic_project_root = self.dynamic_project_root.take()
+            .or_else(|| self.build_dir.as_ref().map(|build_dir| build_dir.join("slint-lsp")));
+        self.dynamic_project_file_path = self.dynamic_project_file_path.take()
+            .or_else(|| self.dynamic_project_root.as_ref().map(|project_root| project_root.join(i_slint_compiler::project_file::FILE_NAME)));
+    }
+}
+
 impl EditorSession {
+    #[cfg(feature = "dynamic-roots")]
+    const EMPTY_WORKSPACE_INFO: StaticWorkspaceRootInfo = StaticWorkspaceRootInfo {
+        cargo_manifest: None,
+        build_dir: None,
+        dynamic_project_root: None,
+        dynamic_project_file_path: None,
+    };
+
     pub fn previews(&self) -> &[PreviewConnection] {
         &self.previews
     }
@@ -294,6 +333,8 @@ impl EditorSession {
             compiler_config_defaults,
             startup_config_overrides: Default::default(),
             workspace_config_overrides: Default::default(),
+            #[cfg(feature = "dynamic-roots")]
+            cargo_config: Default::default(),
             workspace_roots: Default::default(),
             active_projects: Default::default(),
             project_file_paths: Default::default(),
@@ -350,12 +391,36 @@ impl EditorSession {
     }
 
     pub fn set_workspace_roots(&mut self, roots: Vec<PathBuf>) {
-        self.workspace_roots = roots;
+        self.workspace_roots = roots.into_iter().map(|path| (path, StaticWorkspaceRootInfo::default())).collect();
+    }
+
+    #[cfg(feature = "dynamic-roots")]
+    fn get_workspace_roots(&mut self) -> impl Iterator<Item = &std::path::Path> {
+        let mut cargo_config = self.cargo_config.clone();
+
+        let manifests: Vec<Option<PathBuf>> = self.workspace_roots.keys()
+            .filter_map(|root_path| {
+                self.find_cargo_manifest_path_for(root_path.as_path())
+                    .map_err(|err| tracing::error!("while searching for the cargo manifest of {}: {err}", root_path.display()))
+                    .ok()
+            })
+            .collect();
+
+        for (root_info, manifest_path) in self.workspace_roots.values_mut().zip(manifests.into_iter()) {
+            root_info.resolve(manifest_path.as_deref(), &mut cargo_config);
+        }
+
+        self.workspace_roots.keys()
+            .map(PathBuf::as_path)
+            .chain(
+                self.workspace_roots.values()
+                    .filter_map(|info| info.dynamic_project_root.as_deref())
+            )
     }
 
     fn discovery_boundary<'a>(&'a self, directory: &'a std::path::Path) -> &'a std::path::Path {
         self.workspace_roots
-            .iter()
+            .keys()
             .filter(|root| directory.starts_with(root))
             .max_by_key(|root| root.components().count())
             .map(PathBuf::as_path)
@@ -374,6 +439,28 @@ impl EditorSession {
         for directory in directory.ancestors() {
             let candidate = directory.join(i_slint_compiler::project_file::FILE_NAME);
             if self.open_project_file_state(&candidate).is_some() || candidate.try_exists()? {
+                return Ok(Some(candidate));
+            }
+            if directory == boundary {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(feature = "dynamic-roots")]
+    pub fn find_cargo_manifest_path_for(
+        &self,
+        path: &std::path::Path,
+    ) -> std::io::Result<Option<PathBuf>> {
+        if cfg!(target_arch = "wasm32") {
+            return Ok(None);
+        }
+        let Some(directory) = path.parent() else { return Ok(None) };
+        let boundary = self.discovery_boundary(directory);
+        for directory in directory.ancestors() {
+            let candidate = directory.join(crate::child_process::CargoConfig::CARGO_MANIFEST_NAME);
+            if candidate.try_exists()? {
                 return Ok(Some(candidate));
             }
             if directory == boundary {
@@ -557,7 +644,7 @@ impl EditorSession {
         if config.compiler_config.project_roots.is_empty() {
             config.compiler_config.project_roots = self
                 .workspace_roots
-                .iter()
+                .keys()
                 .map(i_slint_compiler::source_path::SourcePath::new)
                 .collect();
         }

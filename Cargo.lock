@@ -7339,6 +7339,7 @@ dependencies = [
  "document-features",
  "fontique",
  "i-slint-compiler",
+ "serde_json",
  "spin_on",
  "tempfile",
  "toml_edit",
