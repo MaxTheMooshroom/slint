@@ -489,7 +489,6 @@ impl TestSubscriber {
 }
 
 #[cfg(feature = "dynamic-roots")]
-#[allow(unused)]
 macro_rules! forward_traces {
     ($level:path, $name:literal, stdout, || $f:expr $(,)?) => {
         crate::test::forward_traces!($level, $name, std::io::stdout(), || $f)
@@ -522,5 +521,4 @@ macro_rules! forward_traces {
 }
 
 #[cfg(feature = "dynamic-roots")]
-#[allow(unused)]
 pub(crate) use forward_traces;

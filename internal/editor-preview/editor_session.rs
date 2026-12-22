@@ -168,8 +168,7 @@ enum DiscoveredProjectFile {
     File { path: PathBuf, state: Box<ProjectFileState> },
 }
 
-const CARGO_MANIFEST_NAME: &str = "Cargo.toml";
-
+#[cfg(feature = "dynamic-roots")]
 #[derive(Clone, Default)]
 struct StaticWorkspaceRootInfo {
     cargo_manifest: Option<PathBuf>,
@@ -177,6 +176,9 @@ struct StaticWorkspaceRootInfo {
     dynamic_project_root: Option<PathBuf>,
     dynamic_project_file_path: Option<PathBuf>,
 }
+
+#[cfg(not(feature = "dynamic-roots"))]
+type StaticWorkspaceRootInfo = ();
 
 /// The documents currently being edited, together with the state the preview
 /// needs to follow along.
@@ -193,6 +195,7 @@ pub struct EditorSession {
     compiler_config_defaults: crate::document_cache::CompilerConfiguration,
     startup_config_overrides: SessionConfigOverrides,
     workspace_config_overrides: SessionConfigOverrides,
+    #[cfg(feature = "dynamic-roots")]
     cargo_config: crate::child_process::CargoConfig,
     workspace_roots: HashMap<PathBuf, StaticWorkspaceRootInfo>,
     active_projects: HashMap<PathBuf, ProjectFileState>,
@@ -204,6 +207,7 @@ pub struct EditorSession {
     rust_macro_editions: BTreeMap<Url, SlintEdition>,
 }
 
+#[cfg(feature = "dynamic-roots")]
 impl StaticWorkspaceRootInfo {
     fn resolve(&mut self, manifest_path: Option<&std::path::Path>, cargo_config: &mut crate::child_process::CargoConfig) {
         self.cargo_manifest = self.cargo_manifest.take().or_else(|| manifest_path.map(std::path::Path::to_path_buf));
@@ -221,6 +225,7 @@ impl StaticWorkspaceRootInfo {
 }
 
 impl EditorSession {
+    #[cfg(feature = "dynamic-roots")]
     const EMPTY_WORKSPACE_INFO: StaticWorkspaceRootInfo = StaticWorkspaceRootInfo {
         cargo_manifest: None,
         build_dir: None,
@@ -328,6 +333,7 @@ impl EditorSession {
             compiler_config_defaults,
             startup_config_overrides: Default::default(),
             workspace_config_overrides: Default::default(),
+            #[cfg(feature = "dynamic-roots")]
             cargo_config: Default::default(),
             workspace_roots: Default::default(),
             active_projects: Default::default(),
@@ -388,6 +394,7 @@ impl EditorSession {
         self.workspace_roots = roots.into_iter().map(|path| (path, StaticWorkspaceRootInfo::default())).collect();
     }
 
+    #[cfg(feature = "dynamic-roots")]
     fn get_workspace_roots(&mut self) -> impl Iterator<Item = &std::path::Path> {
         let mut cargo_config = self.cargo_config.clone();
 
@@ -441,6 +448,7 @@ impl EditorSession {
         Ok(None)
     }
 
+    #[cfg(feature = "dynamic-roots")]
     pub fn find_cargo_manifest_path_for(
         &self,
         path: &std::path::Path,
@@ -451,7 +459,7 @@ impl EditorSession {
         let Some(directory) = path.parent() else { return Ok(None) };
         let boundary = self.discovery_boundary(directory);
         for directory in directory.ancestors() {
-            let candidate = directory.join(CARGO_MANIFEST_NAME);
+            let candidate = directory.join(crate::child_process::CargoConfig::CARGO_MANIFEST_NAME);
             if candidate.try_exists()? {
                 return Ok(Some(candidate));
             }
@@ -471,9 +479,7 @@ impl EditorSession {
     }
 
     pub fn active_project_file_paths(&self) -> impl Iterator<Item = &std::path::Path> {
-        self.project_file_paths.iter()
-            .map(PathBuf::as_path)
-            .chain(self.workspace_roots.values().filter_map(|root| root.dynamic_project_file_path.as_deref()))
+        self.project_file_paths.iter().map(PathBuf::as_path)
     }
 
     fn effective_config_overrides(&self) -> SessionConfigOverrides {

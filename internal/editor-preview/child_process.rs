@@ -1,7 +1,7 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
-use std::{cell::RefCell, ffi::OsString, path::PathBuf, sync::Arc};
+use std::{cell::RefCell, ffi::OsString, fmt::Write, path::PathBuf, sync::Arc};
 
 #[cfg(feature = "preview-process")]
 use std::{io::BufRead, rc::Rc};
@@ -258,16 +258,15 @@ pub fn run_with_window_setup(
 }
 
 #[cfg(feature = "dynamic-roots")]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct ResolvedCargoConfig {
     /// The filepath to cargo, or an executable name to search `$PATH` for.
     executable: PathBuf,
     /// The arguments provided to cargo.
     args: Vec<String>,
-    /// The path of the manifest to parse the out-dir of and, if
-    /// [`CargoConfig::Unresolved::override_command`] wasn't used, the manifest-path
-    /// used for the cargo invocation.
-    manifest_path: String,
+    /// Whether "--manifest-path [`Self::manifest_path`]" should be appended to args
+    /// when invoking cargo.
+    should_append_manifest: bool,
 }
 
 /// A configuration object for cargo invocations.
@@ -294,11 +293,9 @@ pub(crate) enum CargoConfig {
 
 /// Parse the stdout content of a cargo command. It is expected that each line is its own JSON object.
 #[cfg(feature = "dynamic-roots")]
-fn parse_for_outdir(config: &ResolvedCargoConfig, messages: &str) -> Option<PathBuf> {
+fn parse_for_outdir(manifest_path: &std::path::Path, messages: &str) -> Option<PathBuf> {
     use serde_json::Value;
     use std::path::Path;
-
-    let manifest_path = Path::new(&config.manifest_path);
 
     let mut id: Option<String> = None;
     for line in messages.lines() {
@@ -374,13 +371,11 @@ fn parse_for_outdir(config: &ResolvedCargoConfig, messages: &str) -> Option<Path
 /// Parse the stdout content of a cargo command. It is expected that each line is its own JSON object.
 #[cfg(feature = "dynamic-roots")]
 async fn parse_for_outdir_async(
-    config: &ResolvedCargoConfig,
+    manifest_path: &std::path::Path,
     mut lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
 ) -> Option<PathBuf> {
     use serde_json::Value;
     use std::path::Path;
-
-    let manifest_path = Path::new(&config.manifest_path);
 
     let mut id: Option<String> = None;
     let mut state: Option<Option<PathBuf>> = None;
@@ -479,18 +474,35 @@ async fn parse_for_outdir_async(
 
 #[cfg(feature = "dynamic-roots")]
 impl ResolvedCargoConfig {
-    fn execute(&self) -> crate::Result<std::process::Output> {
-        std::process::Command::new(&self.executable)
-            .args(&self.args)
+    fn execute(&self, manifest_path: &std::path::Path) -> crate::Result<std::process::Output> {
+        let mut command = std::process::Command::new(&self.executable);
+        command.args(&self.args);
+
+        if self.should_append_manifest {
+            command
+                .arg("--manifest-path")
+                .arg(manifest_path);
+        }
+
+        command
             .output()
             .map_err(Into::into)
     }
 
     fn execute_async(
         &self,
+        manifest_path: &std::path::Path,
     ) -> crate::Result<(tokio::process::Child, tokio::process::ChildStdout, tokio::process::ChildStderr)> {
-        tokio::process::Command::new(&self.executable)
-            .args(&self.args)
+        let mut command = tokio::process::Command::new(&self.executable);
+        command.args(&self.args);
+
+        if self.should_append_manifest {
+            command
+                .arg("--manifest-path")
+                .arg(manifest_path);
+        }
+
+        command
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -502,51 +514,63 @@ impl ResolvedCargoConfig {
             .map_err(Into::into)
     }
 
-    fn report_error(&self, msg: &str) {
+    #[cfg(any(test, feature = "testing"))]
+    fn report_error(&self, manifest_path: &std::path::Path, msg: &str) {
+        let mut args = self.args.join(" ");
+
+        if self.should_append_manifest {
+            args.push_str(" --manifest-path \"");
+            args.push_str(manifest_path.to_str().unwrap());
+            args.push('"');
+        }
+
         tracing::error!(
-            "Cargo invocation failed: `{} {}` - {msg}",
-            self.args.join(" "),
+            "Cargo invocation (`{} {}`) failed: \n{msg}",
             self.executable.display(),
+            args,
         );
+    }
+
+    #[cfg(not(any(test, feature = "testing")))]
+    fn report_error(&self, manifest_path: &std::path::Path, msg: &str) {
+        tracing::error!("Cargo invocation failed:\n{msg}");
     }
 }
 
 #[cfg(feature = "dynamic-roots")]
 impl CargoConfig {
+    pub(crate) const CARGO_MANIFEST_NAME: &str = "Cargo.toml";
     const BASE_ARGS: &[&str] = &["--quiet", "--message-format=json", "--offline"];
 
     #[must_use]
-    fn resolved(&mut self, manifest_path: Option<String>) -> Option<&ResolvedCargoConfig> {
+    fn resolved(&mut self) -> &ResolvedCargoConfig {
         use std::path::Path;
 
         match self {
             Self::Unresolved { executable, command, extra_args, override_command } => {
-                let Some(manifest_path) = manifest_path else {
-                    tracing::error!("CargoConfig::resolved(None) called on an unresolved variant");
-                    return None;
-                };
                 let cargo = executable.as_deref().unwrap_or(Path::new("cargo")).to_path_buf();
                 let command = std::iter::once(command.as_deref().unwrap_or("check").to_owned());
-                let args: Vec<String> = match override_command {
-                    Some(base_args) => command.chain(base_args.iter().cloned()).collect(),
-                    None => {
+                let (should_append_manifest, args): (bool, Vec<String>) = match override_command {
+                    Some(base_args) => (false, command.chain(base_args.iter().cloned()).collect()),
+                    None => (
+                        true,
                         command
                             .chain(Self::BASE_ARGS.iter().map(|&s| s.to_string()))
-                            .chain(["--manifest-path".to_owned(), manifest_path.clone()].into_iter())
+                            // .chain(["--manifest-path".to_owned(), manifest_path.clone()].into_iter())
                             .chain(extra_args.iter().cloned())
                             .collect()
-                    }
+                    )
                 };
         
                 *self = Self::Resolved(ResolvedCargoConfig{
                     executable: cargo,
                     args,
-                    manifest_path,
+                    should_append_manifest,
                 });
 
-                self.resolved(None)
+                self.resolved()
             },
-            Self::Resolved(inner) => Some(inner),
+            Self::Resolved(inner) => inner,
         }
     }
 
@@ -554,36 +578,35 @@ impl CargoConfig {
     /// a project root's crate's build script.
     #[allow(unused)]
     pub(crate) fn query_for_outdir(&mut self, manifest_path: impl AsRef<std::path::Path>) -> Option<PathBuf> {
-        let manifest_path = manifest_path.as_ref().to_string_lossy().into_owned();
+        let manifest_path = manifest_path.as_ref();
 
-        tracing::debug!("invoking cargo on a manifest located at {}", &manifest_path);
+        tracing::debug!("invoking cargo on a manifest located at \"{}\"", manifest_path.display());
 
-        let resolved = self.resolved(Some(manifest_path))?;
+        let resolved = self.resolved();
 
-        let output = resolved.execute().ok()?;
+        let output = resolved.execute(manifest_path).ok()?;
         if !output.status.success() {
-            resolved.report_error(&String::from_utf8_lossy(&output.stderr));
+            resolved.report_error(manifest_path, &String::from_utf8_lossy(&output.stderr));
             return None;
         }
 
-        let messages = String::from_utf8_lossy(&output.stdout);
-        parse_for_outdir(resolved, &messages)
+        parse_for_outdir(manifest_path, &String::from_utf8_lossy(&output.stdout))
     }
 
     /// Invoke a cargo command, formatted as JSON, and parse it to determine the $OUT_DIR of
     /// a project root's crate's build script.
     #[allow(unused)]
     pub(crate) async fn query_for_outdir_async(&mut self, manifest_path: impl AsRef<std::path::Path>) -> Option<PathBuf> {
-        use tokio::io::{AsyncReadExt, BufReader};
+        use tokio::io::{AsyncReadExt as _, BufReader};
 
-        let manifest_path = std::fs::canonicalize(manifest_path).ok()?.to_string_lossy().to_string();
+        let manifest_path = manifest_path.as_ref();
 
-        tracing::debug!("invoking cargo on a manifest located at {}", &manifest_path);
+        tracing::debug!("invoking cargo on a manifest located at \"{}\"", manifest_path.display());
         
-        let resolved = self.resolved(Some(manifest_path))?;
+        let resolved = self.resolved();
 
-        let (mut subprocess, mut stdout, mut stderr) = resolved.execute_async()
-            .map_err(|err| resolved.report_error(&err.to_string()))
+        let (mut subprocess, mut stdout, mut stderr) = resolved.execute_async(manifest_path)
+            .map_err(|err| resolved.report_error(manifest_path, &err.to_string()))
             .ok()?;
 
         let stderr_task = tokio::spawn(async move {
@@ -594,22 +617,26 @@ impl CargoConfig {
         });
 
         let lines = BufReader::new(stdout).lines();
-        let result = parse_for_outdir_async(resolved, lines).await;
+        let result = parse_for_outdir_async(manifest_path, lines).await;
 
         let status = subprocess.wait().await
-            .map_err(|err| resolved.report_error(&err.to_string()))
+            .map_err(|err| resolved.report_error(manifest_path, &err.to_string()))
             .ok()?;
 
         if !status.success() {
             let task_result = match stderr_task.await {
-                Ok(inner) => inner.expect("Failed to read stderr of cargo invocation"),
-                Err(e) => {
-                    tracing::error!("task to drain cargo invocation's stdout failed: {e}");
+                Ok(Ok(inner)) => inner,
+                Ok(Err(err)) => {
+                    tracing::error!("failed to read cargo invocation's stderr: {err}");
+                    return None;
+                },
+                Err(err) => {
+                    tracing::error!("task to drain cargo invocation's stdout failed: {err}");
                     return None;
                 },
             };
 
-            resolved.report_error(&task_result);
+            resolved.report_error(manifest_path, &task_result);
             None
         } else {
             result
@@ -828,12 +855,10 @@ pub(crate) mod tests {
     fn cargo_check_self_with_defaults() {
         let (manifest_path, package_name) = crate_meta();
 
-        let outdir_query = crate::test::forward_traces!(
+        let Some(path) = crate::test::forward_traces!(
             tracing::Level::DEBUG, "cargo-check-self-with-defaults", stdout,
             || CargoConfig::default().query_for_outdir(manifest_path.as_path()),
-        );
-
-        let Some(path) = outdir_query else {
+        ) else {
             panic!("CargoConfig::default() failed to find out-dir for {}", manifest_path.display());
         };
 
@@ -849,12 +874,10 @@ pub(crate) mod tests {
     async fn cargo_check_self_with_defaults_async() {
         let (manifest_path, package_name) = crate_meta();
 
-        let outdir_query = crate::test::forward_traces!(
+        let Some(path) = crate::test::forward_traces!(
             tracing::Level::DEBUG, "cargo-check-self-with-defaults", stdout,
             async || CargoConfig::default().query_for_outdir_async(manifest_path.as_path()).await,
-        ).await;
-
-        let Some(path) = outdir_query else {
+        ).await else {
             panic!("CargoConfig::default() failed to find out-dir for {}", manifest_path.display());
         };
 
@@ -863,5 +886,80 @@ pub(crate) mod tests {
         assert!(path.ends_with("out"));
         assert!(path.is_dir());
         assert!(path.parent().unwrap().parent().unwrap().ends_with(&package_name));
+    }
+
+    #[cfg(feature = "dynamic-roots")]
+    const TESTING_BACKEND_PACKAGE_NAME: &str = "i-slint-backend-testing";
+    
+    #[cfg(feature = "dynamic-roots")]
+    fn get_testing_backend_manifest_path(manifest_path: &std::path::Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        const TESTING_BACKEND_DIR_NAME: &str = "testing";
+
+        manifest_path
+            .parent().unwrap()
+            .join("../backends")
+            .join(TESTING_BACKEND_DIR_NAME)
+            .join(CargoConfig::CARGO_MANIFEST_NAME)
+            .canonicalize()
+            .map_err(Into::into)
+            .and_then(|path| {
+                if path.is_file() {
+                    Ok(path)
+                } else {
+                    Err(format!("Path is not a file: {}", path.display()).into())
+                }
+            })
+    }
+
+    #[cfg(feature = "dynamic-roots")]
+    #[test]
+    fn cargo_default_checks_multiple_crates() {
+        let (manifest_path, _) = crate_meta();
+        let testing_backend_manifest = get_testing_backend_manifest_path(&manifest_path).expect("Failed to find testing backend's manifest");
+        
+        let Some(path) = crate::test::forward_traces!(
+            tracing::Level::DEBUG, "cargo-check-self-with-defaults", stdout,
+            || {
+                let mut cargo_config = CargoConfig::default();
+                cargo_config.query_for_outdir(manifest_path.as_path())?;
+                cargo_config.query_for_outdir(testing_backend_manifest.as_path())
+            },
+        ) else {
+            panic!(
+                "CargoConfig::default() failed to find out-dir for {} and/or {}",
+                manifest_path.display(),
+                testing_backend_manifest.display(),
+            );
+        };
+
+        // default config doesn't necessarily have the same configuration as the current test,
+        // so we can't assume an exact match
+        assert!(path.ends_with("out"));
+        assert!(path.is_dir());
+        assert!(path.parent().unwrap().parent().unwrap().ends_with(TESTING_BACKEND_PACKAGE_NAME));
+    }
+
+    #[cfg(feature = "dynamic-roots")]
+    #[tokio::test]
+    async fn cargo_default_checks_multiple_crates_async() {
+        let (manifest_path, _) = crate_meta();
+        let testing_backend_manifest = get_testing_backend_manifest_path(&manifest_path).expect("Failed to find testing backend's manifest");
+
+        let Some(path) = crate::test::forward_traces!(
+            tracing::Level::DEBUG, "cargo-check-self-with-defaults-async", stdout,
+            async || {
+                let mut cargo_config = CargoConfig::default();
+                cargo_config.query_for_outdir_async(manifest_path.as_path()).await?;
+                cargo_config.query_for_outdir_async(testing_backend_manifest.as_path()).await
+            },
+        ).await else {
+            panic!("CargoConfig::default() failed to find out-dir for {}", manifest_path.display());
+        };
+
+        // default config doesn't necessarily have the same configuration as the current test,
+        // so we can't assume an exact match
+        assert!(path.ends_with("out"), "{}", path.display());
+        assert!(path.is_dir(), "{}", path.display());
+        assert!(path.parent().unwrap().parent().unwrap().ends_with(TESTING_BACKEND_PACKAGE_NAME));
     }
 }
