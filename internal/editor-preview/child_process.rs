@@ -576,6 +576,10 @@ impl CargoConfig {
 
     /// Invoke a cargo command, formatted as JSON, and parse it to determine the $OUT_DIR of
     /// a project root's crate's build script.
+    /// 
+    /// # Note
+    /// The provided `manifest_path` is expected to already be canonicalized. This function
+    /// will always return `None` when it is not.
     #[allow(unused)]
     pub(crate) fn query_for_outdir(&mut self, manifest_path: impl AsRef<std::path::Path>) -> Option<PathBuf> {
         let manifest_path = manifest_path.as_ref();
@@ -595,6 +599,10 @@ impl CargoConfig {
 
     /// Invoke a cargo command, formatted as JSON, and parse it to determine the $OUT_DIR of
     /// a project root's crate's build script.
+    /// 
+    /// # Note
+    /// The provided `manifest_path` is expected to already be canonicalized. This function
+    /// will always return `None` when it is not.
     #[allow(unused)]
     pub(crate) async fn query_for_outdir_async(&mut self, manifest_path: impl AsRef<std::path::Path>) -> Option<PathBuf> {
         use tokio::io::{AsyncReadExt as _, BufReader};
